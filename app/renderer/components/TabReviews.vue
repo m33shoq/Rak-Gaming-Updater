@@ -63,6 +63,7 @@ const {
 	dismissReviewSyncStatus,
 	dispatchPlayerSeek,
 	failSynchronizationSeek,
+	getStreamTimestamp,
 	isSyncPrototypeCapturing,
 	manualSyncOffsetSeconds,
 	rememberCurrentFightTime,
@@ -74,6 +75,7 @@ const {
 	setManualSyncOffset,
 	syncPrototypeStatus,
 	syncPrototypeStatusTone,
+	syncUnavailable,
 	updatePendingSyncMarkerSeekPlaybackRate,
 	updateSynchronizationPlayerState,
 } = useReviewPlaybackCoordinator({
@@ -202,8 +204,7 @@ const {
 	openSelectedYoutubeVideo,
 	openStreamInBrowser,
 } = useReviewVideoActions({
-	player,
-	playerLoaded,
+	getStreamTimestamp,
 	currentVideoTime,
 	getSelectedVideo: () => reviewsStore.selectedVideoInfo,
 	getSelectedVideoID: () => reviewsStore.getSelectedVideoId,
@@ -244,6 +245,7 @@ const {
 							:sync-status="syncPrototypeStatus"
 							:sync-status-tone="syncPrototypeStatusTone"
 							:sync-capturing="isSyncPrototypeCapturing"
+							:sync-unavailable="syncUnavailable"
 							:manual-sync-offset-seconds="manualSyncOffsetSeconds"
 							@read-sync-marker="captureReviewSyncMarker('manual')"
 							@open-video="openSelectedYoutubeVideo"

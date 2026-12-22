@@ -1,5 +1,5 @@
 import log from 'electron-log/renderer';
-import { computed, nextTick, watch, type Ref } from 'vue';
+import { computed, nextTick, ref, watch, type Ref } from 'vue';
 
 import { useReviewVideoSynchronization } from '@/renderer/composables/useReviewVideoSynchronization';
 import {
@@ -31,9 +31,14 @@ type ReviewPlaybackCoordinatorOptions = {
 
 export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorOptions) {
 	const { reviewsStore } = options;
-	let internallySelectedFight: { requestID: number; fightID: number } | null = null;
-	let internallySelectedVideo: { requestID: number; videoID: string } | null = null;
-	let lastFightRelativeTime = 0;
+	const syncUnavailable = ref(false);
+	let selectionFromSeek: {
+		requestID: number;
+		reportCode: string | null;
+		fightID: number | null;
+		videoID: string | null;
+	} | null = null;
+	const lastFightRelativeTime = ref(0);
 
 	const seekCoordinator = new ReviewSeekCoordinator(
 		executeReviewSeek,
@@ -48,6 +53,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		player: options.player,
 		playerLoaded: options.playerLoaded,
 		playerPlaying: options.playerPlaying,
+		syncUnavailable,
 		playerStateRevision: options.playerStateRevision,
 		playerSeekRevision: options.playerSeekRevision,
 		videoContainer: options.videoContainer,
@@ -79,7 +85,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		const previousOffset = synchronization.manualOffsetSeconds.value;
 		const nextOffset = synchronization.setManualOffsetSeconds(seconds);
 		const delta = nextOffset - previousOffset;
-		if (Math.abs(delta) < 0.0005) return;
+		if (syncUnavailable.value || Math.abs(delta) < 0.0005) return;
 
 		options.clearQueuedSeek();
 		seekCoordinator.cancel('Manual stream offset changed');
@@ -104,22 +110,32 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		const videoID = reviewsStore.getSelectedVideoId;
 		if (!videoID || !options.player.value || !options.playerLoaded.value) return;
 
+		const fightID = reviewsStore.selectedFightID;
+		const video = reviewsStore.selectedVideoInfo;
 		const directSeekSeconds = reviewsStore.consumePendingDirectVideoSeekSeconds();
 		if (directSeekSeconds !== null) {
+			const relativeMs = synchronization.getAbsoluteLogTimestampForVideoTime(directSeekSeconds)
+				- reviewsStore.getFightStartTime;
+			syncUnavailable.value = Boolean(fightID && (relativeMs < 0 || relativeMs > reviewsStore.getFightDuration));
+			if (fightID && !syncUnavailable.value) lastFightRelativeTime.value = relativeMs / 1000;
 			void requestVideoTimeSeek(directSeekSeconds, 'deep-link', true, videoID);
 			return;
 		}
-
-		const fightID = reviewsStore.selectedFightID;
 		if (fightID) {
-			void requestFightSeek(fightID, lastFightRelativeTime, source, videoID);
+			const timestamp = reviewsStore.getFightStartTime + lastFightRelativeTime.value * 1000;
+			if (reviewsStore.selectedReportIsCustom && video && !videoContainsTimestamp(video, timestamp)) {
+				syncUnavailable.value = true;
+				void requestVideoTimeSeek(0, source, true, videoID);
+				return;
+			}
+			void requestFightSeek(fightID, lastFightRelativeTime.value, source, videoID);
 			return;
 		}
 
 		const reportStartTime = reviewsStore.getSelectedReport?.startTime
 			?? reviewsStore.getReportDetails?.startTime;
-		const reportVideoTime = Number.isFinite(reportStartTime)
-			? Math.max(0, synchronization.getVideoTimeForAbsoluteLogTimestamp(reportStartTime!))
+		const reportVideoTime = video && reportStartTime != null && videoContainsTimestamp(video, reportStartTime)
+			? synchronization.getVideoTimeForAbsoluteLogTimestamp(reportStartTime, video)
 			: 0;
 		void requestVideoTimeSeek(reportVideoTime, source, true, videoID);
 	}
@@ -156,6 +172,29 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		) return current;
 
 		return candidates.find(video => videoContainsTimestamp(video, timestampMs)) || null;
+	}
+
+	function getStreamTimestamp(video: YouTubeVideo): number | undefined {
+		const player = options.player.value;
+		if (!player || !options.playerLoaded.value || player.getVideoId() !== reviewsStore.getSelectedVideoId) return;
+		const seconds = options.currentVideoTime.value;
+		if (video.id === reviewsStore.getSelectedVideoId) return seconds;
+		if (syncUnavailable.value) return;
+		const timestamp = synchronization.getAbsoluteLogTimestampForVideoTime(seconds);
+		return videoContainsTimestamp(video, timestamp)
+			? synchronization.getVideoTimeForAbsoluteLogTimestamp(timestamp, video)
+			: undefined;
+	}
+
+	// Changing a pull can also synchronously select its first available video.
+	// Record the resulting pair so Vue's batched watcher won't issue another seek.
+	function rememberSelection(requestID: number): void {
+		selectionFromSeek = {
+			requestID,
+			reportCode: reviewsStore.selectedReportCode,
+			fightID: reviewsStore.selectedFightID,
+			videoID: reviewsStore.getSelectedVideoId,
+		};
 	}
 
 	async function executeReviewSeek(
@@ -207,9 +246,10 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 			0,
 			Math.min(Number(intent.fightTimestampSeconds) || 0, fightDurationSeconds),
 		);
-		if (reviewsStore.selectedFightID !== fight.id) {
-			internallySelectedFight = { requestID: context.requestID, fightID: fight.id };
+		const changingPull = reviewsStore.selectedFightID !== fight.id;
+		if (changingPull) {
 			reviewsStore.selectedFightID = fight.id;
+			rememberSelection(context.requestID);
 			await nextTick();
 			if (!context.isCurrent()) return { phase: 'unavailable' as const };
 		}
@@ -217,18 +257,23 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		const targetMarkerTimestampMs = reportStartTime! + fight.startTime + fightTimestampSeconds * 1000;
 		const targetVideo = getVideoForFightTimestamp(targetMarkerTimestampMs, intent.preferredVideoID);
 		if (!targetVideo) {
-			const loadedVideoID = activePlayer.getVideoId();
-			const loadedVideo = loadedVideoID
-				? reviewsStore.videoList.find(video => video.id === loadedVideoID) || null
-				: null;
-			if (
-				intent.preferredVideoID
-				&& loadedVideo
-				&& reviewsStore.getSelectedVideoId !== loadedVideo.id
-			) {
-				internallySelectedVideo = { requestID: context.requestID, videoID: loadedVideo.id };
-				reviewsStore.setSelectedVideoInfo(loadedVideo);
-				await nextTick();
+			synchronization.cancelPendingSeek('No recording at the requested time');
+			// A failed seek within a playing pull must not disconnect its current stream.
+			// A new pull or video, however, cannot inherit the old playback clock.
+			const selectedID = reviewsStore.getSelectedVideoId;
+			const videoChanged = selectedID !== activePlayer.getVideoId();
+			const newPull = changingPull || intent.source === 'fight-selection';
+			if (newPull || videoChanged || syncUnavailable.value) {
+				options.clearQueuedSeek();
+				lastFightRelativeTime.value = fightTimestampSeconds;
+				syncUnavailable.value = true;
+				if (selectedID && videoChanged) {
+					dispatchPlayerLoad(selectedID, intent.play, 0);
+				} else if (selectedID && newPull && !reviewsStore.selectedReportIsCustom) {
+					// The same recording may cover the end of this pull and the next pull.
+					dispatchPlayerSeek(0);
+					if (intent.play) activePlayer.play();
+				}
 			}
 			return {
 				phase: 'unavailable' as const,
@@ -237,8 +282,8 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		}
 
 		if (reviewsStore.getSelectedVideoId !== targetVideo.id) {
-			internallySelectedVideo = { requestID: context.requestID, videoID: targetVideo.id };
 			reviewsStore.setSelectedVideoInfo(targetVideo);
+			rememberSelection(context.requestID);
 			await nextTick();
 			if (!context.isCurrent()) return { phase: 'unavailable' as const };
 		}
@@ -262,7 +307,8 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		}
 		if (!context.isCurrent()) return { phase: 'unavailable' as const };
 
-		lastFightRelativeTime = fightTimestampSeconds;
+		syncUnavailable.value = false;
+		lastFightRelativeTime.value = fightTimestampSeconds;
 		options.clearQueuedSeek();
 		synchronization.cancelPendingSeek('New absolute seek');
 		if (intent.synchronize) {
@@ -349,7 +395,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 	}
 
 	function rememberCurrentFightTime(): void {
-		if (!reviewsStore.selectedFightID || !reviewsStore.getFightDuration) return;
+		if (syncUnavailable.value || !reviewsStore.selectedFightID || !reviewsStore.getFightDuration) return;
 		if (options.player.value?.getVideoId() !== reviewsStore.getSelectedVideoId) return;
 		const pendingSeek = synchronization.getPendingSeek();
 		if (
@@ -361,7 +407,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 			options.currentVideoTime.value,
 		);
 		const fightRelativeTime = (currentLogTimestamp - reviewsStore.getFightStartTime) / 1000;
-		lastFightRelativeTime = Math.max(
+		lastFightRelativeTime.value = Math.max(
 			0,
 			Math.min(fightRelativeTime, reviewsStore.getFightDuration / 1000),
 		);
@@ -369,76 +415,48 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 
 	const currentFightCursor = computed(() => {
 		if (!options.player.value || !reviewsStore.getFightDuration) return 0;
-		const currentLogTimestamp = synchronization.getAbsoluteLogTimestampForVideoTime(
-			options.currentVideoTime.value,
-		);
-		const fightRelativeTime = (currentLogTimestamp - reviewsStore.getFightStartTime) / 1000;
-		const fightDurationSeconds = reviewsStore.getFightDuration / 1000;
-		const clamped = Math.max(0, Math.min(fightRelativeTime, fightDurationSeconds));
-		return clamped / fightDurationSeconds;
+		const fightRelativeTime = syncUnavailable.value
+			? lastFightRelativeTime.value
+			: (synchronization.getAbsoluteLogTimestampForVideoTime(options.currentVideoTime.value)
+				- reviewsStore.getFightStartTime) / 1000;
+		return Math.max(0, Math.min(1, fightRelativeTime * 1000 / reviewsStore.getFightDuration));
 	});
 
-	watch(() => reviewsStore.getSelectedVideoId, newId => {
-		synchronization.onSelectedVideoChange(newId);
-		if (!newId) {
-			internallySelectedVideo = null;
-			seekCoordinator.cancel('No video selected');
+	// One user action can change all four values. A direct link wins over a
+	// fight, which in turn wins over the report's default playback position.
+	watch([
+		() => reviewsStore.selectedReportCode,
+		() => reviewsStore.selectedFightID,
+		() => reviewsStore.getSelectedVideoId,
+		() => reviewsStore.pendingDirectVideoSeekSeconds,
+	], ([report, fight, video, direct], [oldReport, oldFight, oldVideo]) => {
+		const internal = selectionFromSeek;
+		selectionFromSeek = null;
+		if (video !== oldVideo) synchronization.onSelectedVideoChange(video);
+		if (video === null && oldVideo) {
 			options.resetPlayerOverlay();
 			options.player.value?.stop();
-			return;
 		}
 		if (
-			internallySelectedVideo?.videoID === newId
-			&& seekCoordinator.state?.requestID === internallySelectedVideo.requestID
-		) {
-			internallySelectedVideo = null;
-			return;
-		}
-		internallySelectedVideo = null;
-		requestSelectedVideoPlayback();
-	});
+			direct === null && internal && seekCoordinator.isCurrent(internal.requestID)
+			&& internal.reportCode === report && internal.fightID === fight && internal.videoID === video
+		) return;
 
-	watch(() => reviewsStore.pendingDirectVideoSeekSeconds, () => {
-		if (reviewsStore.pendingDirectVideoSeekSeconds !== null) {
-			requestSelectedVideoPlayback('deep-link');
-		}
-	});
+		const reportChanged = report !== oldReport;
+		const fightChanged = reportChanged || fight !== oldFight;
+		if (direct === null && !fightChanged && video === oldVideo) return;
 
-	watch(() => reviewsStore.selectedFightID, newValue => {
-		if (
-			newValue
-			&& internallySelectedFight?.fightID === newValue
-			&& seekCoordinator.state?.requestID === internallySelectedFight.requestID
-		) {
-			internallySelectedFight = null;
-			return;
-		}
-		internallySelectedFight = null;
-		lastFightRelativeTime = 0;
-		if (newValue) void requestFightSeek(newValue, 0, 'fight-selection');
-		else seekCoordinator.cancel('No fight selected');
-	});
+		options.clearQueuedSeek();
+		seekCoordinator.cancel('Review selection changed');
+		synchronization.cancelPendingSeek('Review selection changed');
+		syncUnavailable.value = Boolean(fight && !video);
+		if (fightChanged) lastFightRelativeTime.value = 0;
+		if (!video) return;
 
-	watch(() => reviewsStore.selectedReportCode, async (newValue, oldValue) => {
-		if (newValue === oldValue) return;
-		lastFightRelativeTime = 0;
-		internallySelectedFight = null;
-		internallySelectedVideo = null;
-		seekCoordinator.cancel('Selected report changed');
-		synchronization.cancelPendingSeek('Selected report changed');
-		await nextTick();
-		if (reviewsStore.selectedReportCode !== newValue) return;
-		if (newValue && reviewsStore.selectedVideoInfo) {
-			const reportStart = reviewsStore.getSelectedReport?.startTime
-				?? reviewsStore.getReportDetails?.startTime;
-			if (Number.isFinite(reportStart)) {
-				void requestVideoTimeSeek(
-					synchronization.getVideoTimeForAbsoluteLogTimestamp(reportStart!),
-					'report-selection',
-					true,
-				);
-			}
-		}
+		if (direct !== null) requestSelectedVideoPlayback('deep-link');
+		else if (fightChanged && fight) void requestFightSeek(fight, 0, 'fight-selection');
+		else if (reportChanged && report) requestSelectedVideoPlayback('report-selection');
+		else if (video !== oldVideo) requestSelectedVideoPlayback();
 	});
 
 	watch(() => reviewsStore.videoList, newList => {
@@ -455,6 +473,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		dismissReviewSyncStatus: synchronization.dismissStatus,
 		dispatchPlayerSeek,
 		failSynchronizationSeek: synchronization.failActiveSeek,
+		getStreamTimestamp,
 		isSyncPrototypeCapturing: synchronization.isCapturing,
 		manualSyncOffsetSeconds: synchronization.manualOffsetSeconds,
 		rememberCurrentFightTime,
@@ -464,6 +483,7 @@ export function useReviewPlaybackCoordinator(options: ReviewPlaybackCoordinatorO
 		seekToFightTimestamp,
 		seekToPullTimestamp,
 		setManualSyncOffset,
+		syncUnavailable,
 		syncPrototypeStatus: synchronization.status,
 		syncPrototypeStatusTone: synchronization.statusTone,
 		updatePendingSyncMarkerSeekPlaybackRate: synchronization.updatePlaybackRate,

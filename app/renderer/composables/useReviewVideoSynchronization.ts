@@ -76,6 +76,7 @@ type ReviewVideoSynchronizationOptions = {
 	player: Ref<YTPlayer | null>;
 	playerLoaded: Readonly<Ref<boolean>>;
 	playerPlaying: Readonly<Ref<boolean>>;
+	syncUnavailable: Readonly<Ref<boolean>>;
 	playerStateRevision: Readonly<Ref<number>>;
 	playerSeekRevision: Readonly<Ref<number>>;
 	videoContainer: Readonly<Ref<HTMLElement | null>>;
@@ -591,6 +592,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 	}
 
 	async function capture(trigger: ReviewSyncCaptureTrigger = 'manual'): Promise<void> {
+		if (options.syncUnavailable.value) return;
 		const automatic = trigger !== 'manual';
 		if (isCapturing.value) {
 			if (trigger === 'player-state') scheduleAutomaticRead(250);
@@ -624,8 +626,10 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			}
 			return;
 		}
-		if (['unstarted', 'buffering'].includes(options.player.value.getState())) {
-			if (getPendingSeek()) {
+		const state = options.player.value.getState();
+		if (state === 'unstarted' || state === 'buffering' || state === 'cued') {
+			// A cued video can stay on the thumbnail indefinitely. Playback schedules a fresh read.
+			if (state !== 'cued' && getPendingSeek()) {
 				scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
 			} else if (!automatic) {
 				showStatus('Waiting for the YouTube frame to finish loading', 'info');
@@ -786,6 +790,9 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			}
 			lastAutoFailureLogTime = 0;
 		} catch (error) {
+			// A read may finish after the user switched streams. Its failure
+			// belongs to the previous video, just like its captured pixels.
+			if (options.getSelectedVideoID() !== selectedVideo.id || options.syncUnavailable.value) return;
 			if (automatic) {
 				const now = Date.now();
 				if (now - lastAutoFailureLogTime >= AUTO_FAILURE_LOG_INTERVAL_MS) {
@@ -851,7 +858,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 				break;
 			case 'cued':
 				markPendingSeekStopped();
-				scheduleAutomaticRead();
+				clearScheduledRead();
 				break;
 			case 'playing':
 				markPendingSeekPlaying();
@@ -881,9 +888,10 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 	}
 
 	function onSelectedVideoChange(videoID: string | null | undefined): void {
+		clearScheduledRead();
+		status.value = '';
 		if (anchor.value && anchor.value.videoId !== videoID) {
 			anchor.value = null;
-			status.value = '';
 		}
 		pendingReanchor = null;
 		cancelPendingSeek('Selected video changed');

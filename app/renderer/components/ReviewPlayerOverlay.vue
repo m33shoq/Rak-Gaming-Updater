@@ -11,6 +11,7 @@ const props = defineProps<{
 	syncStatus: string;
 	syncStatusTone: 'success' | 'error' | 'info';
 	syncCapturing: boolean;
+	syncUnavailable: boolean;
 	manualSyncOffsetSeconds: number;
 }>();
 
@@ -193,6 +194,10 @@ watch(() => props.selectedVideo, selected => {
 	if (!selected) reset();
 });
 
+watch(() => props.syncUnavailable, unavailable => {
+	if (unavailable) closeManualOffsetPanel();
+});
+
 onMounted(() => {
 	window.addEventListener('blur', closePopovers);
 	document.addEventListener('pointerdown', onOutsidePointer);
@@ -230,7 +235,11 @@ defineExpose({ closeHotkeyGuide, closePopovers, keepControlsVisible, reset, reve
 		@focusout="onDockFocusOut"
 		@dblclick.stop
 	>
+		<span v-if="syncUnavailable" class="px-2 text-xs text-amber-200" role="status">
+			{{ $t('reviews.sync_unavailable') }}
+		</span>
 		<button
+			v-else
 			type="button"
 			class="youtube-player-control-button"
 			:title="syncCapturing ? 'Reading RG sync marker...' : 'Read RG sync marker now (automatic synchronization is enabled)'"
@@ -244,6 +253,7 @@ defineExpose({ closeHotkeyGuide, closePopovers, keepControlsVisible, reset, reve
 			</svg>
 		</button>
 		<button
+			v-if="!syncUnavailable"
 			ref="manualOffsetButton"
 			type="button"
 			class="youtube-player-control-button youtube-player-control-button--offset"
@@ -304,7 +314,7 @@ defineExpose({ closeHotkeyGuide, closePopovers, keepControlsVisible, reset, reve
 		</button>
 	</div>
 	<section
-		v-if="isManualOffsetOpen"
+		v-if="isManualOffsetOpen && !syncUnavailable"
 		id="youtube-player-manual-offset"
 		ref="manualOffsetPanel"
 		class="youtube-player-manual-offset"

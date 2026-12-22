@@ -53,30 +53,21 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 		};
 	}
 
-	const reportVideoList = computed<YouTubeVideo[]>(() => {
+	const videoList = computed<YouTubeVideo[]>(() => {
 		const selectedReport = options.selectedReport.value;
 		const reportStart = selectedReport?.startTime ?? options.reportDetails.value?.startTime;
-		const reportEnd = selectedReport?.endTime ?? options.reportDetails.value?.endTime;
+		// The fight dropdown refreshes details independently of the report list.
+		const reportEnd = Math.max(selectedReport?.endTime ?? 0, options.reportDetails.value?.endTime ?? 0);
+		const fight = getSelectedFightAbsoluteWindow();
 		const now = Date.now();
 		const videos = Object.values(options.youtubeVideoInfo.value.byId || {});
 
 		return videos.filter(video => (
 			!selectionIsTimeConstrained.value
 			|| !Number.isFinite(reportStart)
-			|| !Number.isFinite(reportEnd)
-			|| reviewVideoOverlapsWindow(video, reportStart!, reportEnd!, now)
+			|| (!fight && !reportEnd)
+			|| reviewVideoOverlapsWindow(video, fight?.start ?? reportStart!, fight?.end ?? reportEnd, now)
 		)).sort((left, right) => (right.startTime || 0) - (left.startTime || 0));
-	});
-
-	const videoList = computed<YouTubeVideo[]>(() => {
-		if (!selectionIsTimeConstrained.value) return reportVideoList.value;
-		const fightWindow = getSelectedFightAbsoluteWindow();
-		if (!fightWindow) return reportVideoList.value;
-
-		const now = Date.now();
-		return reportVideoList.value.filter(video => (
-			reviewVideoOverlapsWindow(video, fightWindow.start, fightWindow.end, now)
-		));
 	});
 
 	function ensureSelectedVideoIsAvailable(reportCode: string | null): void {
@@ -92,17 +83,6 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 		ensureSelectedVideoIsAvailable(options.selectedReportCode.value);
 	}, { flush: 'sync' });
 
-	function videoMatchesCurrentSelection(video: YouTubeVideo): boolean {
-		if (!selectionIsTimeConstrained.value) {
-			return videoList.value.some(candidate => candidate.id === video.id);
-		}
-		const fightWindow = getSelectedFightAbsoluteWindow();
-		if (fightWindow) {
-			return reviewVideoOverlapsWindow(video, fightWindow.start, fightWindow.end);
-		}
-		return videoList.value.some(candidate => candidate.id === video.id);
-	}
-
 	async function openVideoFromDeepLink(videoId: string, timestampSeconds: number) {
 		const normalizedVideoId = videoId.trim();
 		if (!normalizedVideoId) {
@@ -116,7 +96,13 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 			return { success: false, error: `Video ${normalizedVideoId} was not found.` };
 		}
 
-		if (options.selectedReportCode.value && !videoMatchesCurrentSelection(targetVideo)) {
+		// Reject invalid links before changing the current report, fight or player.
+		if (!Number.isFinite(timestampSeconds) || timestampSeconds < 0
+			|| (targetVideo.duration > 0 && timestampSeconds > targetVideo.duration / 1000)) {
+			return { success: false, error: 'That timestamp is outside the selected stream.' };
+		}
+
+		if (options.selectedReportCode.value && !videoList.value.some(video => video.id === targetVideo.id)) {
 			log.info('Deep linked video is not relevant to currently selected report/fight, clearing selection');
 			options.selectedFightID.value = null;
 

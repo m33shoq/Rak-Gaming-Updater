@@ -318,6 +318,7 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 		const currentTime = activePlayer.getCurrentTime();
 		// Frame stepping intentionally bypasses the queued seek coordinator. Its tiny,
 		// immediate steps are the useful behavior and must not wait for marker checks.
+		clearQueuedSeek();
 		options.cancelActiveSeek('Frame step');
 		options.cancelSynchronizedSeek('Frame step');
 		options.dispatchFrameSeek(clampSeekTarget(currentTime + delta));

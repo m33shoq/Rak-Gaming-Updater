@@ -2,11 +2,9 @@ import log from 'electron-log/renderer';
 import { computed, onBeforeUnmount, ref, type Ref } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
-import type YTPlayer from '@/renderer/yt-player';
 
 type ReviewVideoActionsOptions = {
-	player: Ref<YTPlayer | null>;
-	playerLoaded: Readonly<Ref<boolean>>;
+	getStreamTimestamp: (video: YouTubeVideo) => number | undefined;
 	currentVideoTime: Readonly<Ref<number>>;
 	getSelectedVideo: () => YouTubeVideo | null | undefined;
 	getSelectedVideoID: () => string | null | undefined;
@@ -67,20 +65,8 @@ export function useReviewVideoActions(options: ReviewVideoActionsOptions) {
 		ipc.send(IPC_EVENTS.YOUTUBE_OPEN_LINK, videoId, timestampSeconds);
 	}
 
-	function getCurrentStreamTimestamp(video: YouTubeVideo): number | undefined {
-		if (!options.player.value || !options.playerLoaded.value) return undefined;
-		const currentTime = options.player.value.getCurrentTime();
-		if (!Number.isFinite(currentTime) || currentTime < 0) return undefined;
-
-		const selectedVideo = options.getSelectedVideo();
-		if (!selectedVideo || selectedVideo.id === video.id) return currentTime;
-
-		const currentPlaybackTime = selectedVideo.startTime + currentTime * 1000;
-		return Math.max(0, (currentPlaybackTime - video.startTime) / 1000);
-	}
-
 	function openStreamInBrowser(video: YouTubeVideo): void {
-		openYoutubeLink(video.id, getCurrentStreamTimestamp(video));
+		openYoutubeLink(video.id, options.getStreamTimestamp(video));
 	}
 
 	function openSelectedYoutubeVideo(event: MouseEvent): void {

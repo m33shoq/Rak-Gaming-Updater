@@ -216,6 +216,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		olderReportsError,
 		hasOlderReports,
 		selectedReportCode,
+		selectedReportIsCustom,
 		reportDetails,
 		selectedReportDetailsStatus,
 		selectedReportDetailsError,

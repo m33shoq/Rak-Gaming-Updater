@@ -58,6 +58,7 @@
 	"reviews.authorizing_wcl": "Авторизация WCL…",
 	"reviews.authorization_failed": "Не удалось открыть авторизацию WCL: {error}",
 	"reviews.authorization_unknown_error": "Неизвестная ошибка",
+	"reviews.sync_unavailable": "Момент вне записи, синхронизация недоступна",
 	"reviews.manual_alignment_offset": "Ручное смещение синхронизации WCL ({offset})",
 	"reviews.adjust_manual_alignment": "Настроить ручное смещение синхронизации WCL",
 	"reviews.manual_stream_alignment": "Ручная синхронизация трансляции",
