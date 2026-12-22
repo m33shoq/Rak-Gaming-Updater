@@ -326,6 +326,67 @@ test('switching game folders allows the same download and discards its previous 
 	assert.equal(await current.read('Addon/main.lua'), 'new');
 });
 
+test('the folder stays locked until the last operation settles, including a retired download and a failure', async () => {
+	const { wow, fileData, zip, read } = await fixture();
+	const started = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	host.wow = wow;
+	messages.length = 0;
+	host.fetch = async url => {
+		if (new URL(url).pathname.endsWith('other')) throw new Error('offline');
+		started.resolve();
+		return response.promise;
+	};
+	const service = new FileManagementService(new EventEmitter());
+	const busyEvents = () => messages.filter(([event]) => event === IPC_EVENTS.UPDATER_INSTALL_BUSY_CHANGED).map(([, busy]) => busy);
+	const pending = service.downloadAndInstall(fileData);
+	assert.equal(service.isBusy, true);
+	await started.promise;
+	await assert.rejects(service.downloadAndInstall({ ...fileData, fileName: 'Other', hash: 'other' }), /offline/);
+	assert.equal(service.isBusy, true);
+	service.retireFile(fileData);
+	assert.deepEqual(busyEvents(), [true]);
+	response.resolve(new Response(await fs.readFile(zip)));
+	await pending;
+	assert.equal(await read('Addon/old.lua'), 'old');
+	assert.equal(service.isBusy, false);
+	assert.deepEqual(busyEvents(), [true, false]);
+	host.wow = null;
+	await assert.rejects(service.downloadAndInstall(fileData), /WoW path/);
+	assert.deepEqual(busyEvents(), [true, false, true, false]);
+});
+
+test('folder controls ignore stale initial lock state and preserve the path on cancel', async t => {
+	const { effectScope } = await import('vue');
+	const { useWoWPath } = await vite.ssrLoadModule('/renderer/composables/useWoWPath.ts');
+	const snapshot = Promise.withResolvers();
+	let listener, removed;
+	const select = t.mock.fn(async () => undefined);
+	globalThis.ipc = {
+		on(channel, fn) { assert.equal(channel, IPC_EVENTS.UPDATER_INSTALL_BUSY_CHANGED); listener = fn; return 'sub'; },
+		off(id) { removed = id; },
+		invoke(channel) {
+			if (channel === IPC_EVENTS.UPDATER_INSTALL_BUSY_GET) return snapshot.promise;
+			if (channel === IPC_EVENTS.UPDATER_GET_WOW_PATH) return Promise.resolve('current');
+			return select();
+		},
+	};
+	t.after(() => { delete globalThis.ipc; });
+	const scope = effectScope();
+	const controls = scope.run(useWoWPath);
+	listener(null, true);
+	snapshot.resolve(false);
+	await snapshot.promise;
+	await controls.selectPath();
+	assert.equal(select.mock.callCount(), 0);
+	listener(null, false);
+	await controls.selectPath();
+	assert.equal(select.mock.callCount(), 1);
+	assert.equal(controls.wowPath.value, 'current');
+	scope.stop();
+	assert.equal(removed, 'sub');
+});
+
 test('a replacement event removes older rows before a delayed deletion and keeps sibling add-ons', async t => {
 	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
 	const { fileData } = await fixture();

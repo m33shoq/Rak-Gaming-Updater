@@ -5,6 +5,7 @@
 	"updater.setwowpath": "Set WoW Path",
 	"updater.wowpath": "WoW Path",
 	"updater.wowpath.notset": "Not set",
+	"updater.wowpath.locked": "You can change the folder when updates finish.",
 	"updater.autoupdate": "Update Automatically",
 	"updater.refresh": "Refresh",
 	"updater.nouploadedfiles": "No files available for download",

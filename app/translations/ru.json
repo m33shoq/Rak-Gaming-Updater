@@ -5,6 +5,7 @@
 	"updater.setwowpath": "Выбрать путь к WoW",
 	"updater.wowpath": "Путь к WoW",
 	"updater.wowpath.notset": "Не установлен",
+	"updater.wowpath.locked": "Папку можно изменить после завершения обновлений.",
 	"updater.autoupdate": "Обновлять автоматически",
 	"updater.refresh": "Обновить",
 	"updater.nouploadedfiles": "Нет доступных для загрузки файлов",

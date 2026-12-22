@@ -5,6 +5,7 @@
 	"updater.setwowpath": "Встановити шлях WoW",
 	"updater.wowpath": "Шлях WoW",
 	"updater.wowpath.notset": "Не встановлено",
+	"updater.wowpath.locked": "Папку можна змінити після завершення оновлень.",
 	"updater.autoupdate": "Оновлювати автоматично",
 	"updater.refresh": "Оновити",
 	"updater.nouploadedfiles": "Немає файлів для завантаження",

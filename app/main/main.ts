@@ -1211,14 +1211,17 @@ ipcMain.on(IPC_EVENTS.YOUTUBE_PLAYER_POINTER_BOUNDS_SET, (event, bounds: unknown
 	youtubePlayerPointerBounds = { left, top, right, bottom };
 });
 
+ipcMain.handle(IPC_EVENTS.UPDATER_INSTALL_BUSY_GET, () => fileManagementService.isBusy);
 ipcMain.handle(IPC_EVENTS.UPDATER_SELECT_WOW_PATH, async () => {
+	if (fileManagementService.isBusy) return;
 	const result = await dialog.showOpenDialog(mainWindow as BrowserWindow, {
 		properties: ['openDirectory'],
 	});
-	log.info('Selected path(select-update-path):', result.filePaths);
-	if (result.filePaths.length > 0) {
-		return validateWoWPath(result.filePaths[0]);
-	}
+	if (result.canceled || !result.filePaths.length || fileManagementService.isBusy) return;
+	const selected = validateWoWPath(result.filePaths[0]);
+	if (!selected) return;
+	store.set('updatePath', selected);
+	return selected;
 });
 ipcMain.handle(IPC_EVENTS.PUSHER_SELECT_RELATIVE_PATH, async () => {
 	const result = await dialog.showOpenDialog(mainWindow as BrowserWindow, {

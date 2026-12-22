@@ -16,7 +16,7 @@ import { useWoWPath } from '@/renderer/composables/useWoWPath';
 
 const uploadedFilesStore = useUploadedFilesStore();
 
-const { wowPath, selectPath } = useWoWPath();
+const { wowPath, selectPath, installBusy } = useWoWPath();
 
 watch(wowPath, (newPath) => {
 	uploadedFilesStore.checkDownLoadStatusForAll();
@@ -47,7 +47,11 @@ async function RefreshFiles() {
 					:placeholder="$t('updater.wowpath.notset')"
 					:click="selectPath"
 					:label="wowPath"
+					:disabled="installBusy"
 				/>
+				<span v-if="installBusy" role="status" class="ml-3 text-sm text-slate-600 dark:text-gray-300">
+					{{ $t('updater.wowpath.locked') }}
+				</span>
 			</div>
 			<div class="flex justify-between items-center gap-2">
 				<Checkbox :label="$t('updater.autoupdate')" v-model="autoUpdate"/>

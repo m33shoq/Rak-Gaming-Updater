@@ -1,28 +1,28 @@
-import log from 'electron-log/renderer';
+import { onScopeDispose, ref } from 'vue';
 import { IPC_EVENTS } from '@/events';
-import { ref } from 'vue';
 
 export function useWoWPath() {
-	const wowPath = ref<string>('');
+	const wowPath = ref('');
+	const installBusy = ref(true);
+	let receivedUpdate = false;
+	const subscription = ipc.on(IPC_EVENTS.UPDATER_INSTALL_BUSY_CHANGED, (_event, busy: boolean) => {
+		receivedUpdate = true;
+		installBusy.value = busy;
+	});
+	onScopeDispose(() => ipc.off(subscription));
 
-	ipc.invoke(IPC_EVENTS.UPDATER_GET_WOW_PATH).then((path: string) => {
-		wowPath.value = path || '';
+	void ipc.invoke(IPC_EVENTS.UPDATER_INSTALL_BUSY_GET).then((busy: boolean) => {
+		if (!receivedUpdate) installBusy.value = busy;
+	});
+	void ipc.invoke(IPC_EVENTS.UPDATER_GET_WOW_PATH).then((path: string | null) => {
+		if (!wowPath.value) wowPath.value = path || '';
 	});
 
-	const selectPath = async () => {
-		const res = await ipc.invoke(IPC_EVENTS.UPDATER_SELECT_WOW_PATH);
-		if (res) {
-			log.info('Selected WoW path:', res);
-			await store.set('updatePath', res);
-		} else {
-			log.info('No WoW path selected, resetting to null');
-			await store.set('updatePath', null);
-		}
-		wowPath.value = await ipc.invoke(IPC_EVENTS.UPDATER_GET_WOW_PATH);
+	async function selectPath() {
+		if (installBusy.value) return;
+		const path = await ipc.invoke(IPC_EVENTS.UPDATER_SELECT_WOW_PATH);
+		if (path) wowPath.value = path;
 	}
 
-	return {
-		wowPath,
-		selectPath,
-	};
+	return { wowPath, selectPath, installBusy };
 }
