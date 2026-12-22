@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RG Updater | App flows</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3f6f9, #111923);
+    --panel: light-dark(#fff, #192533);
+    --ink: light-dark(#18293c, #eff6fd);
+    --muted: light-dark(#445971, #b2c3d7);
+    --line: light-dark(#cdd8e3, #35485b);
+    --flow: light-dark(#035999, #82caff);
+    --branch: light-dark(#934404, #ffc178);
+    --gap: 44px;
+    font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    scroll-padding-top: 26px;
+  }
+  * { box-sizing: border-box }
+  body { margin: 0 auto; max-width: 1300px; padding: 30px; display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 4vw }
+  nav { position: sticky; top: 24px; align-self: start; max-height: calc(100dvh - 48px); overflow: auto }
+  h1,h2,h3,p,ol { margin: 0 }
+  h1 { font-size: 22px; letter-spacing: -.6px }
+  h2 { font-size: clamp(24px, 3vw, 34px); line-height: 1.18; letter-spacing: -.7px; margin: 5px 0 8px }
+  h3 { font-size: 16px; font-weight: 650; margin-bottom: 3px }
+  p { color: var(--muted) }
+  a { color: var(--flow); text-underline-offset: 3px }
+  .eyebrow, .headings, nav h2 { text-transform: uppercase; font-size: 11px; letter-spacing: 1.4px; font-weight: 700 }
+  .eyebrow { color: var(--flow) }
+  nav h2 { margin: 24px 0 6px; color: var(--muted) }
+  nav a { display: flex; gap: 10px; padding: 7px 9px; border-radius: 5px; text-decoration: none; color: var(--ink); align-items: baseline }
+  nav a:hover, nav a[aria-current] { background: color-mix(in srgb,var(--flow) 10%,transparent) }
+  nav a[aria-current] { box-shadow: inset 3px 0 var(--flow); font-weight: 650; color: var(--flow) }
+  nav small, .step { font: 600 12px/1.4 ui-monospace,Consolas,monospace; color: var(--flow) }
+  nav p { font-size: 13px; margin: 7px 0 12px }
+  section { margin-bottom: 48px; padding-bottom: 28px; border-bottom: 1px solid var(--line) }
+  ol { list-style: none; padding: 0 }
+  li, .headings { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--gap); position: relative }
+  .headings { margin: 24px 0 8px; color: var(--flow) }
+  .headings span:last-child, aside h3 { color: var(--branch) }
+  li+li { margin-top: 22px }
+  .node, aside { position: relative; padding: 12px 16px; border-radius: 8px; overflow-wrap: anywhere }
+  .node { background: var(--panel); border: 1px solid var(--line); padding-left: 50px }
+  .step { position: absolute; top: 12px; left: 12px; border-radius: 50%; width: 27px; line-height: 27px; text-align: center; background: color-mix(in srgb,var(--flow) 11%,transparent) }
+  aside { background: color-mix(in srgb,var(--branch) 6%,var(--panel)) }
+  li:not(:last-child)::before, li:not(:last-child)::after, aside::before, aside::after { content: ""; position: absolute }
+  li:not(:last-child)::before { left: 26px; top: 100%; height: 17px; border-left: 2px solid var(--flow) }
+  li:not(:last-child)::after { left: 22px; top: calc(100% + 15px); border: 5px solid transparent; border-top: 6px solid var(--flow) }
+  aside::before { right: 100%; top: 25px; width: var(--gap); border-top: 1px dashed var(--branch) }
+  aside::after { right: 100%; top: 21px; border: 4px solid transparent; border-left: 6px solid var(--branch) }
+  footer { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; overflow-wrap: anywhere }
+  footer span { color: var(--muted) }
+  footer a:last-child { margin-left: auto }
+  @media screen and (max-width: 990px) {
+    body { display: block; padding: 20px }
+    nav { position: static; max-height: none; overflow: visible; margin-bottom: 36px }
+    nav div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px),1fr)) }
+    nav a { min-height: 44px; align-items: center }
+  }
+  @media screen and (max-width: 650px) {
+    body { padding: 16px }
+    .headings { display: none }
+    ol { margin-top: 18px }
+    li { display: block }
+    aside { margin: 9px 0 0 44px; padding: 10px 12px }
+    aside::before { width: 17px }
+    li:not(:last-child)::before { top: 38px; height: calc(100% - 21px); z-index: -1 }
+  }
+  @media print {
+    :root { color-scheme: light; font-size: 10pt; line-height: 1.32; --gap: 30px }
+    body { display: block; padding: 0 }
+    nav, footer a:last-child { display: none }
+    section { break-after: page; border: 0; margin: 0; padding: 0 }
+    section:last-child { break-after: auto }
+    li { break-inside: avoid }
+    aside { border: 1px dashed var(--line) }
+    .node,aside { padding-block: 7px }
+    h2 { font-size: 20pt }
+    h3 { font-size: 11pt }
+    footer { font-size: 9pt }
+    .headings { margin-top: 16px }
+  }
+</style>
+</head>
+<body id="top">
+<nav aria-label="App flows">
+  <span class="eyebrow">RG Updater</span>
+  <h1>App flows</h1>
+  <p>Read down for the main path and across for exceptions. Use Ctrl+F to find a case across all diagrams.</p>
+</nav>
+<main></main>
+<script>
+// Keep each branch beside its triggering step. Use stable ids so links in issues keep working.
+// Each row contains the action, its effect, the exceptional condition and the outcome.
+// Paths are relative to this document. Server references are relative to RakGamingUpdater-Server/src.
+const flows = [
+  {
+    group: 'Add-ons', id: 'install', title: 'Download and install',
+    summary: 'Downloads can overlap. Installs run one at a time. The WoW folder stays locked until the last job finishes cleanup.',
+    steps: [
+      ['Compare the installed copy', 'Verify names and bytes in the primary folder and recorded companion paths. Ignore unrelated shared files. Skip links and unset WoW paths.',
+       'Older installation', 'Hash-only records need one reinstall for multiple roots. Listings without a fingerprint use the primary CRC.'],
+      ['Lock the WoW folder', 'Count the job before resolving the saved path or Windows registry entry. Read the lock on tab open.',
+       'A picker was already open', 'Check again when it returns. Ignore a busy, canceled or invalid selection and keep the previous folder.'],
+      ['Fetch the ZIP over HTTPS', 'The server shares one download per ZIP, caches it on completion and discards partial files. The client checks the size.',
+       'Transfer or integrity failure', 'While connected, try a signed URL without app credentials, then the socket. Stop after 30 s of inactivity per transfer.'],
+      ['Verify before moving files', 'Extract on the same volume. Check paths, links, primary CRC and package fingerprint. Recheck the job and WoW path just before moving files.',
+       'The job became obsolete', 'A new job, deletion, reconnect list or pending quit can stop the install before the first move. Leave the live copy untouched.'],
+      ['Replace the primary entry', 'Move the old files aside and merge companion folders. Normal quit and desktop updates now wait for completion or rollback.',
+       'A local move fails', 'Undo moves in reverse. Keep recovery files and report their location if restoration fails. Do not retry via another download source.'],
+      ['Recheck the destination', 'Save the fingerprint and companion paths after all moves succeed. Recheck files and respect manual versions.',
+       'Retired after moves began', 'Finish the transaction. Recheck the new version and install if needed with auto-update enabled.'],
+      ['Release the lock', 'Remove temporary files. Repeat checks interrupted by moves or rollback. The last job unlocks the folder.',
+       'Another job remains', 'Keep the selector disabled during transfers, queued installs and rollback.'],
+    ],
+    files: ['main/fileManagement.ts', 'main/addonInstallation.ts', 'main/fileDataUtility.ts', 'renderer/composables/useWoWPath.ts', '../scripts/addonInstallation.test.mjs'],
+    server: 'server.ts, api/GCS_API.ts',
+  },
+  {
+    group: 'Add-ons', id: 'publish', title: 'Upload and replace',
+    summary: 'Each install destination has one primary entry. To stay within the GCS free tier, list uploads/ only at startup. Uploads and deletes update the catalog in memory.',
+    steps: [
+      ['Prepare a private copy', 'Copy the ZIP or compress the selected file or folder. Inspect and send the same snapshot even if the original changes.',
+       'More than one top-level entry', 'The first file or folder alphabetically is the primary entry. Replace it and merge the other folders. ZIP order has no effect.'],
+      ['Reserve one destination', 'After admin and header checks, lock the Windows install path before reading the ZIP. Other paths stay available.',
+       'Concurrent change or aborted transfer', 'Reject competing uploads and deletes. Release the lock if the transfer fails. Only the exact listing the admin saw can be deleted.'],
+      ['Validate the snapshot', 'Check the primary CRC. Compute a fingerprint of every name and file, including for older clients. Accept ZIP32 up to 50 MiB compressed and 512 MiB expanded.',
+       'Invalid or duplicate package', 'Reject empty primary folders, corrupt data, mismatches and duplicates. A change to a companion alone creates a new version.'],
+      ['Store the ZIP', 'Write the cache and cloud object. If the reply is lost, verify the exact write ID. A missing or different ID leaves the previous listing live. Development uploads stay local.',
+       'Storage cannot confirm the write', 'Keep the lock and previous listing. Retry metadata checks with delays from 2 to 30 s. On restart, restore the newest stored object per destination.'],
+      ['Switch the listing', 'Update the in-memory catalog and notify clients. Remove old versions and cached copies. Retry cleanup on replacement or deletion, oldest first.',
+       'Discord runs separately', 'Retry transient failures up to three attempts. Send a link for large files. Retirement or restart stops retries. Delivery failure leaves the download live.'],
+      ['Confirm the result', 'Refresh from the server’s in-memory catalog. Ignore stale replies. An explicit failure ends the attempt.',
+       'Ambiguous response', 'Poll every 2 s for up to 2 min. If still unresolved, show “Upload unconfirmed”. A matching event or reconnect list clears the status.'],
+    ],
+    files: ['main/fileUploadService.ts', 'renderer/components/TabPusher.vue', 'fileDataIdentity.ts', 'renderer/store/UploadedFilesStore.ts'],
+    server: 'server.ts, services/uploadCatalog.ts, utility/uploadArchive.ts, api/GCS_API.ts, utility/discordWebhook.ts',
+  },
+  {
+    group: 'Desktop', id: 'session', title: 'Sign-in and reconnect',
+    summary: 'Electron owns the connection and local files. Vue displays the session, role and progress. Reviews also tracks its own Warcraft Logs authorization.',
+    steps: [
+      ['Load saved data on the server', 'Read the character and video lists from GCS before accepting connections. A missing object (404) starts with an empty list.',
+       'Read failed or data is invalid', 'Stop server startup. This keeps the next scheduled save from overwriting existing data with an empty or incomplete list.'],
+      ['Start the desktop app', 'Read saved settings and account details. Apply the launch visibility preference and connect with the saved app token.',
+       'No usable account', 'Show sign-in. Admin upload and status views require the admin role. The server checks access independently.'],
+      ['Establish a socket session', 'On connection, update the account state and refresh files, status information, backup eligibility and release checks.',
+       'Disconnect or connection error', 'Refresh the catalog on reconnect. Retire missing downloads even if a deletion event was missed. Older responses cannot overwrite a newer list.'],
+      ['Authorize Warcraft Logs', 'Refresh the WCL session for the current connection. A change in access invalidates previously cached review data.',
+       'Public access or refresh failure', 'Offer authorization for private reports. Preserve saved credentials on transient failure and ignore superseded callbacks.'],
+      ['Hide or quit', 'Closing can hide the app to the tray. Normal quit waits for live add-on moves or rollback, then destroys the detached timeline.',
+       'Backup in progress', 'Ask whether to wait or force exit. OS shutdown bypasses the add-on wait and the backup prompt.'],
+    ],
+    files: ['main/main.ts', 'renderer/store/LoginStore.ts', 'main/wclRequestTransport.ts'],
+    server: 'server.ts, api/GCS_API.ts, api/GCS_API.test.ts',
+  },
+  {
+    group: 'Desktop', id: 'release', title: 'App updates',
+    summary: 'The desktop release installer runs separately from the add-on installer. It tracks consent, progress and the stage that failed.',
+    steps: [
+      ['Check for a release', 'Startup and connection checks share work. A release announcement triggers rechecks at 30 s intervals.',
+       'Release files are still propagating', 'Bound the extra checks to 20. Avoid launching another check while one is in progress.'],
+      ['Ask about the version', 'Offer the release once per version. Only approval starts the download.',
+       'Later or dialog failure', 'Respect deferral. If the dialog itself failed, release the prompt reservation so a later check can offer it again.'],
+      ['Download the approved build', 'Publish progress to the window. Keep the downloaded version for installation.',
+       'Download failed', 'Retry the available build. If its version changed, request fresh consent. Disable retry when no build is available.'],
+      ['Wait for a safe restart', 'After backups finish, wait 5 s. Wait for live add-on moves or rollback to finish and recheck the backup before installing.',
+       'A backup starts during the wait', 'Show backup progress. Restart the 5 s delay when the backup finishes.'],
+      ['Install and restart', 'Hand the approved build to the installer and quit.',
+       'The installer fails to start', 'Keep the app open and the error visible through later backups. Only Retry schedules another attempt. Reuse the download and repeat the safety checks.'],
+    ],
+    files: ['main/appUpdateService.ts', 'main/main.ts', '../scripts/addonInstallation.test.mjs'],
+  },
+  {
+    group: 'Desktop', id: 'backup', title: 'WTF backups',
+    summary: 'The latest verified backup stays available until a new archive passes validation. A manual backup bypasses the weekly schedule.',
+    steps: [
+      ['Check the schedule', 'At startup and connection, check whether automatic backups are enabled and seven days have passed. Missing or future dates count as due.',
+       'Already running or quitting', 'Skip overlapping work. Lock backup folder changes while the task runs.'],
+      ['Resolve source and destination', 'Read _retail_/WTF and verify a writable destination outside the real WoW directory. Clear stale partial files.',
+       'Space is tight', 'Warn below source size plus the larger of 64 MiB and 5%. Still try when the estimate is low or unavailable. Stop on an actual disk-full error.'],
+      ['Create a temporary ZIP', 'Snapshot the source, write and flush the archive, verify entries, sizes and CRC, then compare the source again.',
+       'WoW saved settings mid-backup', 'Wait for the source to settle and retry changed files, up to three attempts total. Never promote an unverified archive.'],
+      ['Publish the verified archive', 'Rename the temporary file and save the completion time. Prune oldest recognized archives over the limit, protecting the newest.',
+       'Cancellation or oversized backup', 'Cancellation removes the partial file before publication. Once committed, retain the newest backup even if it alone exceeds the cap.'],
+    ],
+    files: ['main/backupService.ts', 'renderer/components/TabBackups.vue'],
+  },
+  {
+    group: 'Desktop', id: 'watcher', title: 'SavedVariables and status',
+    summary: 'A filesystem watcher tracks registered Lua files across WoW accounts. It reads saved data without executing the Lua code.',
+    steps: [
+      ['Find the account folders', 'On a WoW path change, retire old watchers and start a new generation. Read existing accounts in modification order.',
+       'First login has not happened', 'Watch the nearest existing parent until the Account tree appears. Rescan after folder changes or replacements.'],
+      ['Coalesce file events', 'Watch the account and SavedVariables directories. Debounce file events for 250 ms and account refreshes for 1.5 s.',
+       'No filename in the event', 'Schedule reads for registered files. Discard delayed work from an earlier WoW path.'],
+      ['Parse and dispatch', 'Parse the Lua data and pass registered values to their handlers. Keep callback failures isolated.',
+       'Partial write or temporary lock', 'Retry after 150, 350 and 750 ms. Skip missing files and log other persistent read or parse failures.'],
+      ['Report character status', 'Collect per-character information for the admin Status view. On connection prune records older than seven days before sending.',
+       'The app is offline', 'The server cannot receive a live update. Connection setup sends the retained status again.'],
+    ],
+    files: ['main/svWatcher.ts', 'main/main.ts', 'renderer/components/TabStatus.vue', '../scripts/svWatcher.test.mjs'],
+  },
+  {
+    group: 'Streams', id: 'obs', title: 'OBS and streams',
+    summary: 'OBS discovers a live YouTube video. A separate, optional Browser Source embeds the streaming PC’s clock into the recorded frames.',
+    steps: [
+      ['Connect to OBS', 'When enabled, connect through the configured WebSocket and observe the current streaming state and later changes.',
+       'OBS unavailable', 'Report the connection state and back off between reconnects. Disabling integration stops reconnect attempts.'],
+      ['Install the optional sync strip', 'From OBS Integration, create or reuse the local browser input on the program scene. Enable it, move it to the top and lock it.',
+       'That name belongs to another input', 'Reject a non-browser source. Reuse an existing browser input and add it to the scene only when missing.'],
+      ['Record a clock reading', 'The vertical strip encodes a 16-bit counter in 100 ms ticks. It wraps every 6,553.6 s. Reviews uses the expected video time to resolve the cycle.',
+       'Missing strip or inaccurate PC clock', 'Use the ordinary stream offset without a readable anchor. The strip uses local system time, so a skewed PC clock can still affect alignment.'],
+      ['Register the YouTube stream', 'On stream start, resolve the YouTube broadcast ID and submit the URL to the connected server. Reviews also accepts manual URLs.',
+       'No broadcast ID or connection', 'Skip automatic submission. A manual URL can supply the missing stream.'],
+      ['Share video information', 'Refresh active stream information every 10 minutes and distribute updates. Production announces newly added streams.',
+       'Already known or in development', 'Skip duplicate completed videos and recently checked live entries. Development suppresses Discord announcements.'],
+    ],
+    files: ['main/obsWebsocketService.ts', 'main/reviewSyncPrototype.ts', 'renderer/reviewSyncMarkerDecoder.ts'],
+    server: 'server.ts',
+  },
+  {
+    group: 'Reviews', id: 'selection', title: 'Report, pull and video',
+    summary: 'The pull selects a time range. The chosen video determines whether that time can be synchronized. An explicit video choice on a custom report takes priority.',
+    steps: [
+      ['Load a report', 'Open the report list or enter a Warcraft Logs URL. Pin custom reports for the session. Share in-flight requests and reuse fresh list and detail data for 15 s.',
+       'Invalid link or delayed reply', 'Reject unsupported hosts and malformed report codes. Ignore superseded selections. A switch clears the previous fight list before loading.'],
+      ['Choose a pull', 'Refresh on dropdown open, mark newly discovered pulls and show newest first. Number by start time within encounter and difficulty.',
+       'Same boss, different difficulty', 'Keep separate pull counts. A linked numeric fight can select a pull directly. The detached title uses the dropdown count.'],
+      ['Find eligible videos', 'For ordinary reports use overlap with the entire report until a pull is chosen, then overlap with that pull. Prefer a video covering the requested instant.',
+       'Custom report selected', 'Show the full video list even with a fight selected. Overlap with part of a fight does not guarantee coverage of every timestamp.'],
+      ['Check a direct video link', 'Refresh video details and check the requested time against the known duration. Live streams can have an unknown duration.',
+       'Missing video or invalid time', 'Reject missing IDs, nonnumeric or negative times and times beyond the known end. Keep the current report, pull and video.'],
+      ['Apply the selection', 'Seek a covering video to the combat time. A valid direct link uses its own timestamp. Clear a report filter that excludes the linked video.',
+       'User chose an unrelated custom video', 'Keep the pull, play the chosen video from zero and mark sync unavailable. Keep combat time independent until a covered seek restores sync.'],
+      ['Update the player', 'Use the current selection for playback and dismiss work for a replaced video. Opening YouTube in a browser includes the current timestamp when available.',
+       'Playback is unavailable', 'Clear pending seeks and keep controls usable. Errors 150 and 153 share one retry after 1.5 s per selection. Recreating the player cannot reset it.'],
+    ],
+    files: ['renderer/composables/useReviewReportData.ts', 'renderer/composables/useReviewVideoSelection.ts', 'renderer/composables/useReviewPlaybackCoordinator.ts', 'renderer/composables/useReviewYoutubePlayer.ts', 'renderer/yt-player.ts', '../scripts/reviewPlayback.test.mjs'],
+  },
+  {
+    group: 'Reviews', id: 'sync', title: 'Seeking and sync',
+    summary: 'A relative hotkey changes video time. A timeline click requests a combat timestamp and can use an OBS marker to correct where YouTube actually landed.',
+    steps: [
+      ['Resolve the target', 'Convert fight time to absolute log time, subtract stream start and apply the fallback offset of +5 s. Add the saved per-video adjustment.',
+       'An anchor is available', 'Replace the fallback offset with the measured offset. Keep the manual adjustment, limited to ±300 s.'],
+      ['Handle repeated hotkeys', 'Batch relative seeks for 80 ms. Holding accelerates from 350 to 60 ms between steps over 3.5 s. Accumulate the displayed change for at least 500 ms.',
+       'Frame step or delayed playback', 'Comma and period bypass batching with a 1/30 s step. Retry a pending relative jump at 1.2 s intervals for at most 30 s.'],
+      ['Seek from the timeline', 'Preserve pause state for an interactive replay seek. Keep the requested combat time while the player catches up. Start checking the landing after 150 ms.',
+       'The selection or seek changed', 'Cancel obsolete requests. Reject stale frame captures and pre-seek player updates so the old timestamp cannot pull the timer back.'],
+      ['Verify the landing', 'Use consistent observations before correcting a miss over 250 ms. Limit correction to two jumps and reject corrections over 60 s.',
+       'Marker is missing or unstable', 'Stop after 30 s, 16 observations or six failed reads. Leave the seek unverified. Manual sync exposes diagnostics.'],
+      ['Track drift', 'Probe automatically every 10 s and after player state changes, spacing ordinary reads at least 2 s apart.',
+       'A reading disagrees', 'Require confirmation for a substantial shift. Two recent estimates must agree within 250 ms. Ignore small drift and keep automatic checks quiet.'],
+    ],
+    files: ['renderer/composables/useReviewPlayerHotkeys.ts', 'renderer/composables/useReviewVideoSynchronization.ts', 'renderer/composables/useReviewYoutubePlayer.ts'],
+  },
+  {
+    group: 'Reviews', id: 'timeline', title: 'Raid and comparison',
+    summary: 'Raid and Pull comparison use the same fight data and spell preferences. The detached window presents the same timeline and forwards player controls to Reviews.',
+    steps: [
+      ['Load fight tracks', 'Request deaths, cooldowns and boss casts for the selected pull. Reuse complete fight data for up to 30 minutes. Sort players by role, class and name.',
+       'A track is incomplete', 'Keep available tracks. Avoid caching degraded boss data as complete. Changing filters does not require a new combat-log download.'],
+      ['Apply spell rules', 'Show externals on caster and recipient. Match items by name and auras by ID. Deaths are on by default and interrupts are opt-in.',
+       'Special cases', 'Suppress a same-second duplicate Power Infusion self-cast. Restrict Death Grip taunts to tanks. Attribute known pet actions to owners.'],
+      ['Build boss rows', 'Place completed and interrupted casts at their end time. Group repeats with gaps up to 3 s and total span up to 6 s in either layout.',
+       'Ambiguous cast start', 'Show duration only for a reliable match. Keep individual times and outcomes in grouped tooltips. Encounter-specific links and warnings use their own rules.'],
+      ['Compare a player', 'Select a player for the same report, encounter and difficulty. Start with up to eight of the newest eligible pulls. Load progressively on scroll or load all.',
+       'Roster or phases vary', 'Skip absent players, allow spec changes and union spells. Align repeated phases by occurrence. Use the longest eligible pull for boss casts.'],
+      ['Detach or reattach', 'Keep the main strip visible. Restore a screen-capped window size. Return to Reviews focuses the main window and keeps the timeline expanded.',
+       'Close, minimize or quit', 'Closing the child collapses the timeline. Hiding or minimizing the parent reattaches it without reopening later. Quitting destroys the child.'],
+    ],
+    files: ['renderer/components/ReviewCooldownTimeline.vue', 'renderer/components/ReviewCooldownComparison.vue', 'main/timelineWindowController.ts', '../docs/reviews-maintenance.md'],
+  },
+  {
+    group: 'Reviews', id: 'replay', title: 'Replay and map',
+    summary: 'The replay separates observations from encounter-specific estimates. A missing optional stream can reduce detail without preventing the base replay from loading.',
+    steps: [
+      ['Request a replay', 'Share matching work by report, fight and replay version. Cache complete results for 30 minutes, up to eight on the client and sixteen on the server.',
+       'Access or version changed', 'Separate server results by connection and access scope. Reject incompatible payloads. The replay request has a 90 s timeout.'],
+      ['Collect logged events', 'Load fight and actor metadata. Fetch required friendly and enemy events with a shared 30-page budget. Optional streams have separate budgets.',
+       'Missing or expensive data', 'A required stream failure stops the replay. If an optional stream fails, show reduced detail and skip the complete-result cache.'],
+      ['Check the actor list', 'Include new players from the roster. For an unknown non-player source, refresh actors once and reuse the event pages. A forced reload fetches fresh actors immediately.',
+       'Actors still missing', 'Keep the available replay, mark it incomplete and discard any stale cached result. Reload to retry.'],
+      ['Place actors and casts', 'Sample position and facing at replay time. Draw player specializations, enemy cast bars and observed deaths. Reset the camera on a new fight.',
+       'Actor stopped updating', 'Hide stale adds unless encounter rules retain them. Keep dead players visible and distinguish a pending resurrection from an accepted one.'],
+      ['Draw visible map tiles', 'Use the map transform and camera bounds to load the visible portion of the map. Align the grid and actor positions in the same space.',
+       'No packaged texture', 'Try the map fallback. Keep the grid and actors usable if the texture is unavailable.'],
+      ['Apply encounter overlays', 'Coiled Altar predicts spirit motion from the initial spawn through refixates. Vashnik tracks totems and estimates wave fronts from release positions.',
+       'Insufficient evidence', 'Keep predictions distinct from log events. Do not invent a Vashnik wave origin when no usable release position exists.'],
+    ],
+    files: ['main/wclRequestTransport.ts', 'renderer/components/ReviewReplay.vue', 'renderer/replay/replayExtensions.ts', '../scripts/replay.test.mjs'],
+    server: 'api/wcl/replay.ts',
+  },
+  {
+    group: 'Reviews', id: 'spirits', title: 'Coiled Altar spirits',
+    summary: 'The path is a prediction. The collision warning comes from Malevolent Resonance applications. A visual overlap alone cannot prove who collided.',
+    steps: [
+      ['Select historical rules', 'Use the regional pull date to choose the earlier or later tuning. The encounter time matters even for a log uploaded much later.',
+       'Reset day or missing context', 'On reset day use observed Mythic Dreadmarch counts when decisive. Otherwise leave the era unresolved and avoid assuming changed death behavior.'],
+      ['Anchor each spirit', 'Use the initial observed position and associate fixation windows with the target. Carry the predicted position into the next fixation.',
+       'A refixate repeats spawn coordinates', 'Do not teleport the spirit back to its spawn. Retain tracked spirits through ordinary gaps in position updates.'],
+      ['Apply the movement lock', 'Count 2.2 s from fixation. Then advance in 25 ms steps at a modeled 4 yards per second when the target looks away.',
+       'Target is facing the spirit', 'Pause predicted movement inside the gaze angle. The earlier 30° and later 35° half-angles are experimental.'],
+      ['Sample the player', 'Use logged positions and facing available at that time. Limit interpolation to 1.5 s gaps and reject overly stale samples.',
+       'Missing or stale facing', 'Pause prediction when position or facing is over 2.5 s old or the maps differ. Never use a future turn to infer the current gaze.'],
+      ['Show observed collisions', 'Keep a Malevolent Resonance warning visible for at least 5 s. Pair applications within 100 ms to identify the other affected player.',
+       'Only one application is logged', 'Leave the partner unknown. A lone debuff does not prove immunity or identify a second player.'],
+    ],
+    files: ['renderer/replay/coiledAltarMovement.ts', 'renderer/replay/CoiledAltarReplayOverlay.vue', '../docs/reviews-maintenance.md'],
+    server: 'data/reviewReplayExtensions/coiledAltar.ts',
+  },
+]
+
+const nav = document.querySelector('nav')
+const main = document.querySelector('main')
+const number = n => String(n + 1).padStart(2, '0')
+let group
+let links
+for (const [i, flow] of flows.entries()) {
+  if (group !== flow.group) {
+    group = flow.group
+    nav.insertAdjacentHTML('beforeend', `<h2>${group}</h2><div></div>`)
+    links = nav.lastElementChild
+  }
+  links.insertAdjacentHTML('beforeend',
+    `<a href="#${flow.id}"><small>${number(i)}</small>${flow.title}</a>`)
+  const rows = flow.steps.map(([action, outcome, condition, branch], j) => `
+    <li>
+      <div class="node"><span class="step">${number(j)}</span><h3>${action}</h3><p>${outcome}</p></div>
+      <aside><h3>${condition}</h3><p>${branch}</p></aside>
+    </li>`).join('')
+  const sources = flow.files.map(path => {
+    const href = path.startsWith('../') ? path : '../app/' + path
+    return `<a href="${href}">${path.split('/').pop()}</a>`
+  }).join('')
+  main.insertAdjacentHTML('beforeend', `
+    <section id="${flow.id}" aria-labelledby="${flow.id}-title">
+      <span class="eyebrow">${flow.group} / ${number(i)}</span>
+      <h2 id="${flow.id}-title">${flow.title}</h2>
+      <p>${flow.summary}</p>
+      <div class="headings"><span>Main path</span><span>Exceptions and recovery</span></div>
+      <ol>${rows}</ol>
+      <footer>${sources}${flow.server ? `<span>Server / ${flow.server}</span>` : ''}
+        <a href="#top">Back to index ↑</a>
+      </footer>
+    </section>`)
+}
+const sections = Array.from(main.children)
+const index = nav.querySelectorAll('a')
+let active
+function updateIndex() {
+  const section = sections.findLast(el => el.getBoundingClientRect().top <= innerHeight / 3) || sections[0]
+  const link = index[sections.indexOf(section)]
+  if (active === link) return
+  active?.removeAttribute('aria-current')
+  link.setAttribute('aria-current', 'location')
+  active = link
+}
+addEventListener('scroll', updateIndex, {passive: true})
+addEventListener('resize', updateIndex)
+updateIndex()
+</script>
+</body>
+</html>

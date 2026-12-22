@@ -617,6 +617,13 @@ authorization cannot reuse its private replay payload. This adds no WCL query;
 rotation can invalidate reuse. This scope applies to replay caches specifically,
 not the separate report metadata/actor/fight caches.
 
+Live reports can gain bosses and adds while the cached actor list is still fresh.
+The replay loader merges new players from the fight roster. For an unknown positive
+source ID outside that roster, it refreshes actor metadata once and reuses the
+downloaded events. A forced replay reload bypasses the actor cache from the start.
+If the extra lookup fails or the source is still unknown, keep the partial replay
+available with `enrichmentComplete: false` and retry on reload.
+
 Focused checks: server `vashnik.test.ts`, replay loader/processor tests, client
 `node --test scripts/replay.test.mjs scripts/vashnikReplay.test.mjs`, both type checks,
 and builds. Corrected full-pull checks on a 341 s private kill and a 462 s public
@@ -692,40 +699,28 @@ UX rather than silently accepting incompatible data.
 
 ### 10. Run the release acceptance matrix
 
-Automated updater checks:
+Run these checks in the updater repository.
 
 ```powershell
 npx.cmd vue-tsc --noEmit
-node scripts/reviewFights.test.mjs
-node scripts/reviewBossCastActions.test.mjs
-node scripts/reviewPhaseTransitions.test.mjs
-node scripts/reviewReports.test.mjs
-node scripts/replay.test.mjs
-node scripts/vashnikReplay.test.mjs
-node scripts/reviewSynchronization.test.mjs
-node scripts/reviewVideoSelection.test.mjs
-node scripts/timelineWindow.test.mjs
-node scripts/wclReportUrl.test.mjs
+node --test scripts/*.test.mjs
 npx.cmd vite build
 git diff --check
 ```
 
-Automated WCL server checks, run from `../Rak Gaming Announcer`:
+Run the WCL server checks from `../Rak Gaming Announcer`.
 
 ```powershell
 npm.cmd run typecheck:server
-npx.cmd vitest run RakGamingUpdater-Server/src/api/WCL_API.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/api/wcl/eventLoader.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/api/wcl/replay.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/data/reviewCooldownCatalog.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/data/reviewEncounterAlerts.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/utility/reviewBossCastEvents.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/utility/reviewCooldownEventFilters.test.ts
-npx.cmd vitest run RakGamingUpdater-Server/src/utility/reviewReplayEvents.test.ts
+npx.cmd vitest run RakGamingUpdater-Server/src/
 ```
 
-Also run every new encounter-extension test. Tests are necessary but do not replace
-visual checks with real reports.
+The updater suite checks the shipped OBS encoder through a full 16-bit cycle.
+If you change marker sampling, also test a half-pixel vertical offset at 360p
+and 480p. Each 360p symbol covers only 2.67 rows. Count fractional coverage
+when averaging brightness, keep CRC validation enabled, and check a recorded
+stream against the combat timer. An encoder round trip alone cannot verify
+clock alignment.
 
 Manually verify at minimum:
 
