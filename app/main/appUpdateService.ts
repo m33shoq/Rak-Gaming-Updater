@@ -11,9 +11,9 @@
  *    provider. If no version is available, retry is disabled with a visible reason.
  * 5. A downloaded update must not install while a WTF backup is running. The UI
  *    must explain that installation is waiting and mirror the backup progress.
- * 6. Installation may put the app into its quitting state only after the backup
- *    gate is clear. A synchronously rejected install request must restore normal
- *    app state and allow a manual retry.
+ * 6. Installation waits for backups and live add-on moves or rollback before
+ *    quitting. A synchronously rejected install request must restore normal
+ *    app state and wait for an explicit Retry before rescheduling.
  * 7. Platform-specific installation, elevation, replacement, and relaunch behavior
  *    belongs to electron-updater and is invoked only through its public API.
  * 8. Release-webhook rechecks retain the announced target version and must not
@@ -62,6 +62,7 @@ type RetryStage = 'download' | 'install';
 type AppUpdateServiceOptions = {
 	updater: AppUpdater;
 	backupService: BackupService;
+	pendingPublication: () => Promise<void> | null;
 	getMainWindow: () => BrowserWindow | null;
 	showDialog: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>;
 	notificationIcon: NativeImage;
@@ -114,7 +115,6 @@ export default class AppUpdateService {
 	private availableVersion: string | null = null;
 	private promptInProgressVersion: string | null = null;
 	private approvedVersion: string | null = null;
-	private updatePending = false;
 	private installationStarted = false;
 	private installAttemptInProgress = false;
 	private installAttemptError: Error | null = null;
@@ -144,9 +144,9 @@ export default class AppUpdateService {
 		this.updater.on('download-progress', this.onDownloadProgress);
 		this.updater.on('update-downloaded', this.onUpdateDownloaded);
 
-		this.backupService.on('backup-started', this.onBackupStarted);
+		this.backupService.on('backup-started', this.coordinatePendingInstallation);
 		this.backupService.on('backup-progress', this.onBackupProgress);
-		this.backupService.on('backup-completed', this.onBackupCompleted);
+		this.backupService.on('backup-completed', this.coordinatePendingInstallation);
 
 		ipcMain.handle(IPC_EVENTS.APP_UPDATE_DOWNLOAD_STATE_GET, () => this.getDownloadState());
 		ipcMain.on(IPC_EVENTS.APP_UPDATE_RETRY, this.onRetryRequested);
@@ -154,7 +154,7 @@ export default class AppUpdateService {
 
 	async checkForUpdates(reason: string): Promise<boolean> {
 		if (this.disposed) return false;
-		if (this.promptInProgressVersion || this.approvedVersion || this.updatePending || this.installationStarted) {
+		if (this.promptInProgressVersion || this.approvedVersion || this.installationStarted) {
 			log.info(`Skipping ${reason} app update check while another update action is active`);
 			return false;
 		}
@@ -198,9 +198,9 @@ export default class AppUpdateService {
 		this.updater.removeListener('download-progress', this.onDownloadProgress);
 		this.updater.removeListener('update-downloaded', this.onUpdateDownloaded);
 
-		this.backupService.off('backup-started', this.onBackupStarted);
+		this.backupService.off('backup-started', this.coordinatePendingInstallation);
 		this.backupService.off('backup-progress', this.onBackupProgress);
-		this.backupService.off('backup-completed', this.onBackupCompleted);
+		this.backupService.off('backup-completed', this.coordinatePendingInstallation);
 		ipcMain.removeHandler(IPC_EVENTS.APP_UPDATE_DOWNLOAD_STATE_GET);
 		ipcMain.removeListener(IPC_EVENTS.APP_UPDATE_RETRY, this.onRetryRequested);
 	}
@@ -311,12 +311,14 @@ export default class AppUpdateService {
 			this.startDownload(retryVersion);
 			return;
 		}
-		if (
-			this.retryStage === 'install'
-			&& this.updatePending
-			&& this.approvedVersion === this.downloadState.version
-		) {
-			this.clearInstallTimer();
+		if (this.retryStage === 'install' && this.approvedVersion === this.downloadState.version) {
+			this.retryStage = null;
+			this.publishDownloadState({
+				...this.downloadState,
+				status: 'downloaded',
+				error: undefined,
+				canRetry: undefined,
+			});
 			this.coordinatePendingInstallation();
 		}
 	};
@@ -368,26 +370,15 @@ export default class AppUpdateService {
 			transferred: state.total || state.transferred || 0,
 			total: state.total || 0,
 		});
-		this.updatePending = true;
-		this.installationStarted = false;
-		this.retryStage = null;
-		this.coordinatePendingInstallation();
-	};
-
-	private readonly onBackupStarted = () => {
 		this.coordinatePendingInstallation();
 	};
 
 	private readonly onBackupProgress = (progress: BackupProgress | null) => {
-		if (!this.updatePending || this.downloadState?.status !== 'waiting-for-backup') return;
+		if (this.downloadState?.status !== 'waiting-for-backup') return;
 		this.publishDownloadState({
 			...this.downloadState,
 			backupProgress: progress ?? undefined,
 		});
-	};
-
-	private readonly onBackupCompleted = () => {
-		this.coordinatePendingInstallation();
 	};
 
 	private async promptForUpdate(info: AvailableUpdateInfo): Promise<void> {
@@ -435,7 +426,7 @@ export default class AppUpdateService {
 
 	private startDownload(version: string): void {
 		if (this.disposed) return;
-		if (this.approvedVersion || this.updatePending || this.installationStarted) {
+		if (this.approvedVersion || this.installationStarted) {
 			log.info(`An app update is already active; ignoring a second request for ${version}`);
 			return;
 		}
@@ -485,24 +476,24 @@ export default class AppUpdateService {
 			canRetry: true,
 		});
 		this.approvedVersion = null;
-		this.updatePending = false;
 		this.retryStage = 'download';
 		this.promptedVersions.delete(failedVersion);
 		this.clearInstallTimer();
 		this.setWindowProgress(-1);
 	}
 
-	private coordinatePendingInstallation(): void {
-		if (this.disposed || !this.updatePending || !this.approvedVersion || this.installationStarted) return;
+	private readonly coordinatePendingInstallation = () => {
+		const state = this.downloadState;
+		if (this.disposed || !state || state.version !== this.approvedVersion) return;
+		// Only Retry can move a failed installation back to downloaded.
+		if (state.status !== 'downloaded' && state.status !== 'waiting-for-backup') return;
 
 		if (this.backupService.IsBackupInProgress()) {
 			this.clearInstallTimer();
-			if (this.downloadState && this.downloadState.status !== 'waiting-for-backup') {
+			if (state.status !== 'waiting-for-backup') {
 				this.publishDownloadState({
-					...this.downloadState,
+					...state,
 					status: 'waiting-for-backup',
-					error: undefined,
-					canRetry: undefined,
 					backupProgress: this.backupService.GetBackupProgress() ?? undefined,
 				});
 				log.info('Update installation is waiting for the backup to finish');
@@ -511,52 +502,33 @@ export default class AppUpdateService {
 		}
 
 		if (this.installTimer) return;
-		if (this.downloadState?.status === 'waiting-for-backup') {
-			this.publishDownloadState({
-				...this.downloadState,
-				status: 'downloaded',
-				error: undefined,
-				canRetry: undefined,
-				backupProgress: undefined,
-			});
+		if (state.status === 'waiting-for-backup') {
+			this.publishDownloadState({ ...state, status: 'downloaded', backupProgress: undefined });
 		}
 
-		this.scheduleInstallAttempt(INITIAL_INSTALL_DELAY_MS);
-	}
-
-	private scheduleInstallAttempt(delayMs: number): void {
-		if (this.disposed || this.installTimer || !this.updatePending || !this.approvedVersion) return;
-
-		log.info(`Update downloaded; installation attempt scheduled in ${delayMs / 1000} seconds`);
+		log.info(`Update downloaded; installation attempt scheduled in ${INITIAL_INSTALL_DELAY_MS / 1000} seconds`);
 		this.installTimer = setTimeout(() => {
 			this.installTimer = null;
-			if (this.backupService.IsBackupInProgress()) {
-				this.coordinatePendingInstallation();
-				return;
-			}
 			this.tryInstallUpdate();
-		}, delayMs);
-	}
+		}, INITIAL_INSTALL_DELAY_MS);
+	};
 
 	private tryInstallUpdate(): void {
-		if (this.disposed || !this.updatePending || !this.approvedVersion || this.installationStarted) return;
+		const state = this.downloadState;
+		if (this.disposed || this.installTimer || state?.status !== 'downloaded' || state.version !== this.approvedVersion) return;
 		if (this.backupService.IsBackupInProgress()) {
 			this.coordinatePendingInstallation();
 			return;
 		}
 
-		const version = this.approvedVersion;
-		this.retryStage = null;
+		const pending = this.options.pendingPublication();
+		if (pending) {
+			void pending.then(() => this.tryInstallUpdate());
+			return;
+		}
+
 		this.installAttemptError = null;
 		this.installAttemptInProgress = true;
-		if (this.downloadState?.status === 'error') {
-			this.publishDownloadState({
-				...this.downloadState,
-				status: 'downloaded',
-				error: undefined,
-				canRetry: undefined,
-			});
-		}
 
 		try {
 			this.options.setAppQuitting(true);
@@ -565,13 +537,11 @@ export default class AppUpdateService {
 
 			this.installAttemptInProgress = false;
 			this.installationStarted = true;
-			this.updatePending = false;
 			this.approvedVersion = null;
-			this.retryStage = null;
 		} catch (error) {
 			this.installAttemptInProgress = false;
 			this.options.setAppQuitting(false);
-			this.handleInstallFailure(version, error);
+			this.handleInstallFailure(state.version, error);
 		}
 	}
 

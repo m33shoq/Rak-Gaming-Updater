@@ -695,6 +695,96 @@ test('changing the game folder during extraction stops publication without a rep
 	assert.deepEqual(await fs.readdir(target), ['Addon', 'Plugin']);
 });
 
+async function downloadedUpdate(t, pendingPublication = () => null) {
+	const { default: AppUpdateService } = await vite.ssrLoadModule('/main/appUpdateService.ts');
+	host.handlers = new Map();
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const backup = Object.assign(new EventEmitter(), {
+		running: false, IsBackupInProgress() { return this.running; }, GetBackupProgress: () => null,
+	});
+	const updater = Object.assign(new EventEmitter(), {
+		downloadUpdate: t.mock.fn(async () => {}), quitAndInstall: t.mock.fn(),
+	});
+	const setAppQuitting = t.mock.fn();
+	const updates = new AppUpdateService({
+		updater, backupService: backup, getMainWindow: () => null, pendingPublication,
+		showDialog: async () => ({ response: 0 }), setAppQuitting,
+	});
+	t.after(() => updates.dispose());
+	updater.emit('update-available', { version: '2.0.0' });
+	await Promise.resolve();
+	updater.emit('update-downloaded', { version: '2.0.0' });
+	return {
+		updater, backup, setAppQuitting,
+		state: host.handlers.get(IPC_EVENTS.APP_UPDATE_DOWNLOAD_STATE_GET),
+		retry: host.handlers.get(IPC_EVENTS.APP_UPDATE_RETRY),
+	};
+}
+
+test('self-update waits through live rollback, then checks backup state again before quitting', async t => {
+	const rollback = Promise.withResolvers();
+	let pending = rollback.promise;
+	const { updater, backup, setAppQuitting } = await downloadedUpdate(t, () => pending);
+	t.mock.timers.tick(5000);
+	assert.equal(setAppQuitting.mock.callCount(), 0);
+	backup.running = true;
+	pending = null;
+	rollback.resolve();
+	await rollback.promise;
+	assert.equal(setAppQuitting.mock.callCount(), 0);
+	backup.running = false;
+	backup.emit('backup-completed');
+	t.mock.timers.tick(5000);
+	assert.equal(setAppQuitting.mock.calls[0].arguments[0], true);
+	assert.equal(updater.quitAndInstall.mock.callCount(), 1);
+});
+
+test('backup events cannot retry a failed install or clear its error', async t => {
+	const { updater, backup, state, retry, setAppQuitting } = await downloadedUpdate(t);
+	updater.quitAndInstall.mock.mockImplementationOnce(() => { throw new Error('Installer rejected'); });
+	t.mock.timers.tick(5000);
+	const failed = state();
+	assert.equal(failed.status, 'error');
+	assert.equal(failed.canRetry, true);
+	assert.equal(failed.error, 'Installer rejected');
+	assert.deepEqual(setAppQuitting.mock.calls.map(call => call.arguments[0]), [true, false]);
+
+	backup.running = true;
+	backup.emit('backup-started');
+	backup.emit('backup-progress', { percent: 50 });
+	assert.deepEqual(state(), failed);
+	backup.running = false;
+	backup.emit('backup-completed');
+	t.mock.timers.tick(5000);
+	assert.deepEqual(state(), failed);
+	assert.equal(updater.quitAndInstall.mock.callCount(), 1);
+
+	retry();
+	assert.equal(state().status, 'downloaded');
+	retry();
+	t.mock.timers.tick(5000);
+	assert.equal(updater.quitAndInstall.mock.callCount(), 2);
+	assert.equal(updater.downloadUpdate.mock.callCount(), 1);
+});
+
+test('manual install retry during a backup still waits for it to finish', async t => {
+	const { updater, backup, state, retry } = await downloadedUpdate(t);
+	updater.quitAndInstall.mock.mockImplementationOnce(() => updater.emit('error', new Error('Installer failed')));
+	t.mock.timers.tick(5000);
+	backup.running = true;
+	backup.emit('backup-started');
+	assert.equal(state().status, 'error');
+	retry();
+	assert.equal(state().status, 'waiting-for-backup');
+	t.mock.timers.tick(5000);
+	assert.equal(updater.quitAndInstall.mock.callCount(), 1);
+	backup.running = false;
+	backup.emit('backup-completed');
+	t.mock.timers.tick(5000);
+	assert.equal(updater.quitAndInstall.mock.callCount(), 2);
+	assert.equal(updater.downloadUpdate.mock.callCount(), 1);
+});
+
 test('local publication failures and unsafe ZIPs never try a second transport', async t => {
 	const { wow, zip, fileData, read } = await fixture();
 	host.wow = wow;

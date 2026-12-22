@@ -392,6 +392,7 @@ const timelineWindowController = new TimelineWindowController({
 
 const appUpdateService = new AppUpdateService({
 	updater: autoUpdater,
+	pendingPublication: () => fileManagementService.pendingPublication,
 	backupService,
 	getMainWindow: () => mainWindow,
 	showDialog: queueDialog,
