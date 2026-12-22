@@ -44,6 +44,7 @@ const {
 	stateRevision: youtubePlayerStateRevision,
 } = useReviewYoutubePlayer({
 	iframe: playerIframe,
+	selectedVideoID: () => reviewsStore.getSelectedVideoId,
 	onBeforePlayerChange: () => handleYoutubePlayerBeforeChange(),
 	onPlaybackUnavailable: message => handleYoutubePlayerUnavailable(message),
 	onPlaybackError: message => handleYoutubePlayerError(message),

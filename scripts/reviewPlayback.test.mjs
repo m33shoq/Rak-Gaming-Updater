@@ -341,3 +341,111 @@ test('frame step cancels an older arrow seek before it dispatches', async t => {
 	for (const timer of [...timers.values()]) if (timer.delay < 100) timer.fn();
 	assert.deepEqual(calls, [['seek', 40 + 1 / 30]]);
 });
+
+test('YouTube readiness, timers and retries are scoped to the selected video', async t => {
+	const { useReviewYoutubePlayer } = await vite.ssrLoadModule('/renderer/composables/useReviewYoutubePlayer.ts');
+	const loads = [];
+	const timers = new Map();
+	const intervals = new Set();
+	let events;
+	let id = 0;
+	t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+		timers.set(++id, { fn, ms });
+		return id;
+	});
+	t.mock.method(globalThis, 'clearTimeout', handle => timers.delete(handle));
+	t.mock.method(globalThis, 'setInterval', () => { intervals.add(++id); return id; });
+	t.mock.method(globalThis, 'clearInterval', handle => intervals.delete(handle));
+	const advance = ms => {
+		for (const [handle, timer] of [...timers]) {
+			if (timer.ms === ms && timers.delete(handle)) timer.fn();
+		}
+	};
+	globalThis.window = {
+		setTimeout, clearTimeout,
+		YT: { Player: class {
+			constructor(_, options) { events = options.events; }
+			getIframe() { return { setAttribute() {}, removeAttribute() {} }; }
+			mute() {}
+			getCurrentTime() { return 0; }
+			loadVideoById(...args) { loads.push(args); }
+			destroy() {}
+		} },
+	};
+	const iframe = ref(null);
+	const selected = ref('first');
+	const noop = () => {};
+	let youtube;
+	const app = createRenderer({ createComment: () => ({}), insert() {}, remove() {} }).createApp({
+		setup() {
+			youtube = useReviewYoutubePlayer({
+				iframe, selectedVideoID: () => selected.value,
+				onBeforePlayerChange: noop, onPlaybackError: noop, onPlaybackUnavailable: noop,
+				onTimeUpdate: noop, onStateChange: noop, onPlaybackRateChange: noop,
+				revealControls: noop, keepControlsVisible: noop,
+				onReady: () => youtube.dispatchLoad(selected.value, true, 42),
+			});
+			return () => null;
+		},
+	});
+	t.after(() => {
+		app.unmount();
+		delete globalThis.window;
+	});
+	app.mount({});
+	async function recreate() {
+		iframe.value = { id: 'youtube' };
+		await nextTick();
+		events.onReady();
+	}
+	await recreate();
+	youtube.player.value.load('superseded', true, 1);
+	advance(2000);
+	assert.deepEqual(loads, [['first', 42]]);
+	events.onStateChange({ data: 1 });
+	events.onStateChange({ data: 1 });
+	assert.equal(intervals.size, 1);
+	events.onStateChange({ data: 5 });
+	assert.equal(intervals.size, 0);
+
+	events.onError({ data: 150 });
+	advance(1500);
+	assert.equal(youtube.reloadRevision.value, 1);
+	await recreate();
+	advance(2000);
+	events.onError({ data: 150 });
+	advance(1500);
+	assert.equal(youtube.reloadRevision.value, 1);
+
+	selected.value = 'second';
+	await nextTick();
+	youtube.dispatchLoad('second', true, 12);
+	events.onStateChange({ data: 1 });
+	events.onError({ data: 153 });
+	assert.equal(youtube.isPlaying.value, false);
+	assert.equal(intervals.size, 0);
+	assert.equal(youtube.player.value.destroyed, false);
+	advance(1500);
+	assert.equal(youtube.reloadRevision.value, 2);
+	await recreate();
+	advance(2000);
+	events.onError({ data: 153 });
+	advance(1500);
+	assert.equal(youtube.reloadRevision.value, 2);
+
+	selected.value = 'third';
+	await nextTick();
+	youtube.dispatchLoad('third', true, 27);
+	assert.deepEqual(loads.at(-1), ['third', 27]);
+	events.onError({ data: 153 });
+	selected.value = 'fourth';
+	await nextTick();
+	advance(1500);
+	assert.equal(youtube.reloadRevision.value, 2);
+	await recreate();
+	iframe.value = null;
+	await nextTick();
+	assert.equal([...timers.values()].some(timer => timer.ms === 2000), false);
+	advance(2000);
+	assert.equal(youtube.isLoaded.value, false);
+});

@@ -1,5 +1,5 @@
 import log from 'electron-log/renderer';
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 
 import { hasReviewSeekReachedTarget } from '@/renderer/reviewSeekCoordinator';
 import YTPlayer from '@/renderer/yt-player';
@@ -14,6 +14,7 @@ export type ReviewYoutubePlayerState =
 
 type ReviewYoutubePlayerOptions = {
 	iframe: Readonly<Ref<HTMLIFrameElement | null>>;
+	selectedVideoID: () => string | null;
 	onBeforePlayerChange: () => void;
 	onPlaybackUnavailable: (message: string) => void;
 	onPlaybackError: (message: string) => void;
@@ -35,7 +36,7 @@ type PendingPlayerTimeSeek = {
 };
 
 export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
-	const player = ref<YTPlayer | null>(null);
+	const player = shallowRef<YTPlayer | null>(null);
 	const isLoaded = ref(false);
 	const isPlaying = ref(false);
 	const currentTime = ref(0);
@@ -43,6 +44,7 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 	const stateRevision = ref(0);
 	const seekRevision = ref(0);
 	let reloadTimeout: number | null = null;
+	let retried = false;
 	let pendingPlayerTimeSeek: PendingPlayerTimeSeek | null = null;
 
 	function reload(): void {
@@ -50,10 +52,23 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		log.info('Reloading YouTube player, reload count:', reloadRevision.value);
 	}
 
-	function scheduleReload(): void {
-		if (reloadTimeout !== null) window.clearTimeout(reloadTimeout);
+	function cancelReload(): void {
+		if (reloadTimeout === null) return;
+		window.clearTimeout(reloadTimeout);
+		reloadTimeout = null;
+	}
+
+	watch(options.selectedVideoID, () => {
+		cancelReload();
+		retried = false;
+	});
+
+	function scheduleReload(videoID: string): void {
+		if (retried || reloadTimeout !== null || !videoID || videoID !== options.selectedVideoID()) return;
 		reloadTimeout = window.setTimeout(() => {
 			reloadTimeout = null;
+			if (options.selectedVideoID() !== videoID) return;
+			retried = true;
 			reload();
 		}, 1500);
 	}
@@ -108,6 +123,7 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 	}
 
 	watch(options.iframe, (element) => {
+		cancelReload();
 		options.onBeforePlayerChange();
 		pendingPlayerTimeSeek = null;
 		stateRevision.value++;
@@ -137,21 +153,17 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		});
 		player.value = nextPlayer;
 
-		nextPlayer.on('unplayable', ({ videoId, errorCode, data }) => {
+		nextPlayer.on('unplayable', ({ videoId, errorCode }) => {
+			if (videoId && videoId !== options.selectedVideoID()) return;
 			pendingPlayerTimeSeek = null;
+			isPlaying.value = false;
+			stateRevision.value++;
+			options.keepControlsVisible();
 			options.onPlaybackUnavailable('YouTube could not play the selected video');
 			log.info('YouTube video unplayable:', videoId, errorCode);
-			log.info(nextPlayer._player);
-			log.info('playerInfo', nextPlayer._player?.playerInfo);
-			log.info('data', data);
-			if (nextPlayer._player?.getVideoData) {
-				log.info('videoData', nextPlayer._player.getVideoData());
-			}
-			log.info('debugText', nextPlayer._player?.getDebugText());
-
-			// Error 150 is also emitted for the referrer failure historically handled
-			// by recreating this iframe.
-			if (errorCode === 150) scheduleReload();
+			// Embedding can be permanently disabled. Recreating the iframe must
+			// never reset the retry budget for the current selection.
+			if (errorCode === 150 || errorCode === 153) scheduleReload(videoId);
 		});
 
 		nextPlayer.on('error', (error) => {
@@ -180,6 +192,7 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		});
 
 		nextPlayer.on('playing', () => {
+			cancelReload();
 			stateRevision.value++;
 			isPlaying.value = true;
 			options.onStateChange('playing');
@@ -193,10 +206,7 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 	});
 
 	onBeforeUnmount(() => {
-		if (reloadTimeout !== null) {
-			window.clearTimeout(reloadTimeout);
-			reloadTimeout = null;
-		}
+		cancelReload();
 		player.value?.destroy();
 		pendingPlayerTimeSeek = null;
 		player.value = null;

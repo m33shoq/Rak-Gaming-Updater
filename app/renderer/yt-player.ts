@@ -39,6 +39,7 @@ const YOUTUBE_ERROR = {
 
 	// This error is the same as 101. It's just a 101 error in disguise!
 	UNPLAYABLE_2: 150,
+	MISSING_CLIENT_IDENTITY: 153,
 };
 
 const loadIframeAPICallbacks = [];
@@ -86,7 +87,8 @@ export default class YouTubePlayer extends EventEmitter {
 		this.destroyed = false;
 
 		this._api = null;
-		this._autoplay = false; // autoplay the first video?
+		this._pendingLoad = null;
+		this._readyTimeout = null;
 		this._player = null;
 		this._ready = false; // is player ready?
 		this._queue = [];
@@ -100,11 +102,13 @@ export default class YouTubePlayer extends EventEmitter {
 
 		this.on('playing', this._startInterval);
 		this.on('unstarted', this._stopInterval);
+		this.on('cued', this._stopInterval);
 		this.on('ended', this._stopInterval);
 		this.on('paused', this._stopInterval);
 		this.on('buffering', this._stopInterval);
 
 		this._loadIframeAPI((err, api) => {
+			if (this.destroyed) return;
 			if (err) return this._destroy(new Error('YouTube Iframe API failed to load'));
 			log.info('YouTube Iframe API loaded');
 			this._api = api;
@@ -121,19 +125,12 @@ export default class YouTubePlayer extends EventEmitter {
 		log.info('YTPlayer:load', videoId, autoplay, start);
 
 		this.videoId = videoId;
-		this._autoplay = autoplay;
-		this._start = start;
+		if (!this._ready) {
+			this._pendingLoad = { videoId, autoplay, start };
+			return;
+		}
 
-		// If the Iframe API is not ready yet, do nothing. Once the Iframe API is
-		// ready, `load(this.videoId)` will be called.
-		if (!this._api) return;
-
-		// If the player instance is not ready yet, do nothing. Once the player
-		// instance is ready, `load(this.videoId)` will be called. This ensures that
-		// the last call to `load()` is the one that takes effect.
-		if (!this._ready) return;
-
-		// If the player instance is ready, load the given `videoId`.
+		this._pendingLoad = null;
 		if (autoplay) {
 			this._player.loadVideoById(videoId, start);
 		} else {
@@ -235,6 +232,8 @@ export default class YouTubePlayer extends EventEmitter {
 	_destroy(err) {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		clearTimeout(this._readyTimeout);
+		this._pendingLoad = null;
 
 		if (this._player) {
 			this._player.stopVideo && this._player.stopVideo();
@@ -256,6 +255,7 @@ export default class YouTubePlayer extends EventEmitter {
 		this.removeListener('paused', this._stopInterval);
 		this.removeListener('buffering', this._stopInterval);
 		this.removeListener('unstarted', this._stopInterval);
+		this.removeListener('cued', this._stopInterval);
 		this.removeListener('ended', this._stopInterval);
 
 		if (err) this.emit('error', err);
@@ -433,9 +433,10 @@ export default class YouTubePlayer extends EventEmitter {
 	 * receiving API calls.
 	 */
 	_onReady() {
-		if (this.destroyed) return;
+		if (this.destroyed || this._ready || this._readyTimeout !== null) return;
 
-		setTimeout(() => {
+		this._readyTimeout = setTimeout(() => {
+			this._readyTimeout = null;
 			log.info('YTPlayer:onReady');
 
 			const iframe = this._player.getIframe();
@@ -462,20 +463,11 @@ export default class YouTubePlayer extends EventEmitter {
 			this._ready = true;
 			this.emit('ready');
 
-			// Once the player is ready, always call `load(videoId, [autoplay, [size]])`
-			// to handle these possible cases:
-			//
-			//   1. `load(videoId, true)` was called before the player was ready. Ensure that
-			//      the selected video starts to play.
-			//
-			//   2. `load(videoId, false)` was called before the player was ready. Now the
-			//      player is ready and there's nothing to do.
-			//
-			//   3. `load(videoId, [autoplay])` was called multiple times before the player
-			//      was ready. Therefore, the player was initialized with the wrong videoId,
-			//      so load the latest videoId and potentially autoplay it.
-			if (this.videoId) {
-				this.load(this.videoId, this._autoplay, this._start)
+			// A ready listener may already have loaded the selected video or closed Reviews.
+			if (this.destroyed) return;
+			if (this._pendingLoad) {
+				const { videoId, autoplay, start } = this._pendingLoad;
+				this.load(videoId, autoplay, start);
 			}
 
 			this._flushQueue();
@@ -540,7 +532,12 @@ export default class YouTubePlayer extends EventEmitter {
 		// The remaining error types occur when the YouTube player cannot play the
 		// given video. This is not a fatal error. Report it as unplayable so the user
 		// has an opportunity to play another video.
-		if (code === YOUTUBE_ERROR.UNPLAYABLE_1 || code === YOUTUBE_ERROR.UNPLAYABLE_2 || code === YOUTUBE_ERROR.NOT_FOUND || code === YOUTUBE_ERROR.INVALID_PARAM) {
+		if (
+			code === YOUTUBE_ERROR.UNPLAYABLE_1 || code === YOUTUBE_ERROR.UNPLAYABLE_2
+			|| code === YOUTUBE_ERROR.MISSING_CLIENT_IDENTITY
+			|| code === YOUTUBE_ERROR.NOT_FOUND || code === YOUTUBE_ERROR.INVALID_PARAM
+		) {
+			this._stopInterval();
 			return this.emit('unplayable', { videoId: this.videoId, errorCode: code, data: data });
 		}
 
@@ -557,6 +554,7 @@ export default class YouTubePlayer extends EventEmitter {
 	}
 
 	_startInterval() {
+		if (this._interval !== null) return;
 		this._interval = setInterval(() => this._onTimeupdate(), this._opts.timeupdateFrequency);
 	}
 
