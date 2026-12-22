@@ -106,6 +106,9 @@ function tryNextIcon(): void {
 			{{ actor.name }} can accept {{ resurrection.name || 'a resurrection' }}{{ resurrection.sourceName ? ` from ${resurrection.sourceName}` : '' }}
 		</title>
 		<title v-else-if="dead">{{ actor.name }} is dead</title>
+		<title v-else-if="position.provenance === 'inferred'">
+			{{ actor.name }} — inferred position; WCL anchor {{ (position.age / 1000).toFixed(1) }} s old
+		</title>
 		<defs>
 			<clipPath :id="iconClipID" clipPathUnits="userSpaceOnUse">
 				<circle
@@ -144,6 +147,7 @@ function tryNextIcon(): void {
 			fill="#10151d"
 			:stroke="actorColor"
 			:stroke-width="unit * 2"
+			:stroke-dasharray="position.provenance === 'inferred' ? `${unit * 4} ${unit * 3}` : undefined"
 		/>
 
 		<text

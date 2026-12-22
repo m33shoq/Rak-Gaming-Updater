@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { projectReplayMapPosition } from '@/replayMaps';
 import type { ReplayExtensionRendererProps } from '@/renderer/replay/replayExtensions';
 import {
-	COILED_ALTAR_FIXATION_MOVEMENT_LOCK_MS,
 	COILED_ALTAR_FIXATION_OVERLAY_TYPE,
-	COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS,
 	COILED_ALTAR_SPIRIT_COLLISION_RADIUS_YARDS,
 	isFacingReplayPoint,
+	coiledAltarMotionParameters,
+	sampleCoiledAltarGazePose,
 } from '@/renderer/replay/coiledAltarMovement';
 import type { ReplayActor, ReplayOverlay, SampledReplayPosition } from '@/replay';
 
 const props = defineProps<ReplayExtensionRendererProps>();
+const motionParameters = computed(() => coiledAltarMotionParameters(props.replay));
 
 const COLLISION_OVERLAY_TYPE = 'coiled-altar-spirit-collision';
 
@@ -87,10 +89,14 @@ const activeFixations = computed<ActiveFixation[]>(() => (
 		const target = actorsByKey.value.get(targetKey);
 		if (!spirit) return [];
 		const movementLocked = props.timestamp
-			< overlay.start + COILED_ALTAR_FIXATION_MOVEMENT_LOCK_MS;
-		const targetFacingIsFresh = targetPosition?.facingDegrees != null
-			&& (targetPosition.facingAge ?? Number.POSITIVE_INFINITY)
-				<= COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS;
+			< overlay.start + motionParameters.value.fixationMovementLockMs;
+		const gazePose = target
+			? sampleCoiledAltarGazePose(target.positions, target.facings || [], props.timestamp)
+			: null;
+		// actorPositions is already projected into the floor's coordinate system.
+		const observer = gazePose && props.mapDefinition
+			? projectReplayMapPosition(props.mapDefinition, gazePose)
+			: gazePose;
 		return [{
 			id: overlay.id,
 			spiritKey,
@@ -100,8 +106,8 @@ const activeFixations = computed<ActiveFixation[]>(() => (
 			targetName: target?.name || overlay.label || 'Unknown',
 			targetColor: classColor(target),
 			movementLocked,
-			pausedByGaze: !movementLocked && targetPosition && targetFacingIsFresh
-				? isFacingReplayPoint(targetPosition, spiritPosition)
+			pausedByGaze: !movementLocked && observer?.mapID === spiritPosition.mapID
+				? isFacingReplayPoint(observer, spiritPosition, motionParameters.value.gazeHalfAngleDegrees)
 				: false,
 		}];
 	})
@@ -212,7 +218,7 @@ const activeCollisions = computed<ActiveCollision[]>(() => {
 				:stroke-width="unit * 2.5"
 				paint-order="stroke"
 			>
-				FIXATION LOCK
+				ASSUMED START DELAY
 			</text>
 			<text
 				v-else-if="fixation.pausedByGaze"
@@ -226,7 +232,7 @@ const activeCollisions = computed<ActiveCollision[]>(() => {
 				:stroke-width="unit * 2.5"
 				paint-order="stroke"
 			>
-				HELD BY GAZE
+				GAZE HOLD (MODEL)
 			</text>
 		</g>
 
@@ -253,7 +259,7 @@ const activeCollisions = computed<ActiveCollision[]>(() => {
 				:stroke-width="unit * 3"
 				paint-order="stroke"
 			>
-				PREDICTED OVERLAP · {{ collision.leftTargetName }} + {{ collision.rightTargetName }}
+				PREDICTED OVERLAP  {{ collision.leftTargetName }} + {{ collision.rightTargetName }}
 			</text>
 		</g>
 
@@ -287,7 +293,7 @@ const activeCollisions = computed<ActiveCollision[]>(() => {
 				:stroke-width="unit * 3"
 				paint-order="stroke"
 			>
-				! SPIRIT COLLISION · {{ collision.partnerName }}
+				LOGGED RESONANCE  {{ collision.partnerName }}
 			</text>
 		</g>
 	</g>

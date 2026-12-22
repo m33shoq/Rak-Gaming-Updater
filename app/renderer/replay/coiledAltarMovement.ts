@@ -21,6 +21,32 @@ export const COILED_ALTAR_PREDICTION_STEP_MS = 25;
 export const COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS = 2500;
 export const COILED_ALTAR_PLAYER_INTERPOLATION_MAX_GAP_MS = 1500;
 
+export interface CoiledAltarMotionParameters {
+	speedYardsPerSecond: number;
+	fixationMovementLockMs: number;
+	gazeHalfAngleDegrees: number;
+}
+
+const legacyMotionParameters: CoiledAltarMotionParameters = {
+	speedYardsPerSecond: COILED_ALTAR_SPIRIT_SPEED_YARDS_PER_SECOND,
+	fixationMovementLockMs: COILED_ALTAR_FIXATION_MOVEMENT_LOCK_MS,
+	gazeHalfAngleDegrees: COILED_ALTAR_GAZE_HALF_ANGLE_DEGREES,
+};
+
+/** Serialized per-pull rules also drive the overlay; geometry remains provisional. */
+export function coiledAltarMotionParameters(replay: FightReplayData): CoiledAltarMotionParameters {
+	const rules = replay.overlays.find(overlay => overlay.type === 'coiled-altar-model-rules')?.data;
+	const number = (key: string, fallback: number, maximum: number) => {
+		const value = rules?.[key];
+		return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= maximum ? value : fallback;
+	};
+	return {
+		speedYardsPerSecond: number('spiritSpeedYardsPerSecond', legacyMotionParameters.speedYardsPerSecond, 20),
+		fixationMovementLockMs: number('fixationMovementLockMs', legacyMotionParameters.fixationMovementLockMs, 10_000),
+		gazeHalfAngleDegrees: number('gazeHalfAngleDegrees', legacyMotionParameters.gazeHalfAngleDegrees, 180),
+	};
+}
+
 interface SpiritPredictionInput {
 	start: number;
 	end: number;
@@ -28,15 +54,23 @@ interface SpiritPredictionInput {
 	targetPositions: readonly ReplayPosition[];
 	targetFacings: readonly ReplayFacing[];
 	initialPosition?: ReplayPosition;
+	parameters?: CoiledAltarMotionParameters;
 }
 
 interface CachedSpiritPrediction {
 	start: number;
 	end: number;
 	positions: ReplayPosition[];
+	observedAt: number;
 }
 
 const predictionCache = new WeakMap<FightReplayData, ReadonlyMap<string, CachedSpiritPrediction[]>>();
+
+export interface CoiledAltarGazePose extends ReplayPosition {
+	facingDegrees: number;
+	positionAge: number;
+	facingAge: number;
+}
 
 export function isFacingReplayPoint(
 	observer: Pick<ReplayPosition, 'x' | 'y'> & { facingDegrees?: number },
@@ -65,9 +99,8 @@ function observationIndexAfter<T extends { timestamp: number }>(positions: reado
 
 function sampleTargetPosition(
 	positions: readonly ReplayPosition[],
-	facings: readonly ReplayFacing[],
 	timestamp: number,
-): (ReplayPosition & { facingDegrees?: number }) | null {
+): ReplayPosition | null {
 	const afterIndex = observationIndexAfter(positions, timestamp);
 	const before = positions[afterIndex - 1];
 	const after = positions[afterIndex];
@@ -96,12 +129,28 @@ function sampleTargetPosition(
 		}
 	}
 
-	const facingIndex = observationIndexAfter(facings, timestamp);
-	const facing = facings[facingIndex - 1];
-	if (facing && timestamp - facing.timestamp <= COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS) {
-		return { ...position, facingDegrees: facing.facingDegrees };
-	}
 	return position;
+}
+
+/**
+ * Keep gaze evidence causal in both coordinates and facing. A smoothed future
+ * coordinate paired with the previous angle can invent a look-away even when
+ * both recorded poses face the spirit. Chase movement can still interpolate;
+ * a gaze release needs an observed pose. Missing evidence remains unknown.
+ */
+export function sampleCoiledAltarGazePose(
+	positions: readonly ReplayPosition[],
+	facings: readonly ReplayFacing[],
+	timestamp: number,
+): CoiledAltarGazePose | null {
+	const position = positions[observationIndexAfter(positions, timestamp) - 1];
+	const facing = facings[observationIndexAfter(facings, timestamp) - 1];
+	if (!position || !facing) return null;
+	const positionAge = timestamp - position.timestamp;
+	const facingAge = timestamp - facing.timestamp;
+	if (positionAge > COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS
+		|| facingAge > COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS) return null;
+	return { ...position, facingDegrees: facing.facingDegrees, positionAge, facingAge };
 }
 
 function closestInitialPosition(
@@ -112,10 +161,10 @@ function closestInitialPosition(
 	const before = positions[afterIndex - 1];
 	const after = positions[afterIndex];
 	if (before && timestamp - before.timestamp <= COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS) {
-		return { ...before, timestamp };
+		return { ...before };
 	}
 	if (after && after.timestamp - timestamp <= COILED_ALTAR_PLAYER_SAMPLE_MAX_AGE_MS) {
-		return { ...after, timestamp };
+		return { ...after };
 	}
 	return null;
 }
@@ -148,12 +197,13 @@ export function buildCoiledAltarSpiritPrediction({
 	targetPositions,
 	targetFacings,
 	initialPosition,
+	parameters = legacyMotionParameters,
 }: SpiritPredictionInput): ReplayPosition[] {
 	const initial = initialPosition
 		? { ...initialPosition, timestamp: start }
 		: closestInitialPosition(spiritPositions, start);
 	if (!initial || end <= start) return [];
-	const movementStart = start + COILED_ALTAR_FIXATION_MOVEMENT_LOCK_MS;
+	const movementStart = start + parameters.fixationMovementLockMs;
 
 	const result: ReplayPosition[] = [{ ...initial, timestamp: start }];
 	let current = result[0];
@@ -165,23 +215,22 @@ export function buildCoiledAltarSpiritPrediction({
 			timestamp + COILED_ALTAR_PREDICTION_STEP_MS,
 			timestamp < movementStart ? movementStart : Number.POSITIVE_INFINITY,
 		);
-		const target = sampleTargetPosition(
-			targetPositions,
-			targetFacings,
-			(timestamp + nextTimestamp) / 2,
-		);
+		const midpoint = (timestamp + nextTimestamp) / 2;
+		const target = sampleTargetPosition(targetPositions, midpoint);
+		const gazePose = sampleCoiledAltarGazePose(targetPositions, targetFacings, midpoint);
 		let next = { ...current, timestamp: nextTimestamp };
 		if (
 			timestamp >= movementStart
 			&& target
-			&& target.facingDegrees != null
+			&& gazePose
 			&& target.mapID === current.mapID
-			&& !isFacingReplayPoint(target, current)
+			&& gazePose.mapID === current.mapID
+			&& !isFacingReplayPoint(gazePose, current, parameters.gazeHalfAngleDegrees)
 		) {
 			next = moveToward(
 				current,
 				target,
-				COILED_ALTAR_SPIRIT_SPEED_YARDS_PER_SECOND * (nextTimestamp - timestamp) / 1000,
+				parameters.speedYardsPerSecond * (nextTimestamp - timestamp) / 1000,
 				nextTimestamp,
 			);
 		}
@@ -199,18 +248,22 @@ export function buildCoiledAltarSpiritPrediction({
 function samplePrediction(
 	positions: readonly ReplayPosition[],
 	timestamp: number,
+	observedAt: number,
 ): SampledReplayPosition | null {
 	const index = observationIndexAfter(positions, timestamp);
 	const position = positions[index - 1];
 	if (!position) return null;
 	return {
 		...position,
-		age: timestamp - position.timestamp,
-		interpolated: true,
+		age: Math.max(0, timestamp - observedAt),
+		interpolated: false,
+		provenance: 'inferred',
+		observedAt,
 	};
 }
 
 function buildPredictionIndex(replay: FightReplayData): ReadonlyMap<string, CachedSpiritPrediction[]> {
+	const parameters = coiledAltarMotionParameters(replay);
 	const actors = new Map(replay.actors.map(actor => [actor.key, actor]));
 	const result = new Map<string, CachedSpiritPrediction[]>();
 	const fixationsBySpirit = new Map<string, Array<{ targetKey: string; start: number; end: number }>>();
@@ -229,11 +282,12 @@ function buildPredictionIndex(replay: FightReplayData): ReadonlyMap<string, Cach
 		if (!spirit) continue;
 		fixations.sort((left, right) => left.start - right.start || left.end - right.end);
 		const predictions: CachedSpiritPrediction[] = [];
-		// Establish the one trusted WCL coordinate at the spirit's initial spawn.
-		// Subsequent observations can be displaced by fixation/visibility behavior
-		// and must never become new prediction anchors.
+		// Seed from the initial WCL coordinate. Its owner is logged, but that
+		// alone does not validate the visible spirit's exact world position.
+		// Later lifecycle/visibility coordinates must not silently reset a path.
 		let carriedPosition = closestInitialPosition(spirit.positions, fixations[0].start) || undefined;
 		if (!carriedPosition) continue;
+		const observedAt = carriedPosition.timestamp;
 
 		for (let index = 0; index < fixations.length; index++) {
 			const fixation = fixations[index];
@@ -250,9 +304,10 @@ function buildPredictionIndex(replay: FightReplayData): ReadonlyMap<string, Cach
 				targetPositions: target.positions,
 				targetFacings: target.facings || [],
 				initialPosition: carriedPosition,
+				parameters,
 			});
 			if (positions.length === 0) continue;
-			predictions.push({ start: fixation.start, end, positions });
+			predictions.push({ start: fixation.start, end, positions, observedAt });
 			// Every later fixation continues from the model's last predicted
 			// coordinate; the new fixation only changes target and lock timing.
 			carriedPosition = { ...positions.at(-1)!, timestamp: end };
@@ -282,5 +337,5 @@ export function sampleCoiledAltarSpiritPosition(
 	const prediction = predictionsFor(replay).get(actor.key)?.find(candidate => (
 		candidate.start <= timestamp && timestamp < candidate.end
 	));
-	return prediction ? samplePrediction(prediction.positions, timestamp) || undefined : undefined;
+	return prediction ? samplePrediction(prediction.positions, timestamp, prediction.observedAt) || undefined : undefined;
 }

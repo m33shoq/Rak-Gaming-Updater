@@ -1,4 +1,4 @@
-export const REVIEW_REPLAY_VERSION = 26 as const;
+export const REVIEW_REPLAY_VERSION = 32 as const;
 
 export interface ReplayPosition {
 	timestamp: number;
@@ -91,6 +91,9 @@ export interface FightReplayData {
 export interface SampledReplayPosition extends ReplayPosition {
 	age: number;
 	interpolated: boolean;
+	/** Inferred samples retain the age of their last real WCL anchor. */
+	provenance?: 'observed' | 'interpolated' | 'inferred';
+	observedAt?: number;
 	facingDegrees?: number;
 	facingAge?: number;
 }

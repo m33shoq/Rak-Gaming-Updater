@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { createPinia } from 'pinia';
-import { createRenderer, nextTick, ref } from 'vue';
+import { createRenderer, createSSRApp, nextTick, ref } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 
 // Run the real Vue watchers and SFCs without booting Electron or contacting WCL.
 const appDir = fileURLToPath(new URL('../app/', import.meta.url));
@@ -502,4 +503,26 @@ test('YouTube readiness, timers and retries are scoped to the selected video', a
 	assert.equal([...timers.values()].some(timer => timer.ms === 2000), false);
 	advance(2000);
 	assert.equal(youtube.isLoaded.value, false);
+});
+
+test('gaze hold uses the same coordinate space for the observer and spirit on a flipped floor', async () => {
+	const { default: overlay } = await vite.ssrLoadModule('/renderer/replay/CoiledAltarReplayOverlay.vue');
+	const { resolveReplayMapDefinition, projectReplayMapPosition } = await vite.ssrLoadModule('/replayMaps.ts');
+	const mapDefinition = resolveReplayMapDefinition(3004, [2610]);
+	const position = { timestamp: 3000, x: 5, y: 1390, mapID: 3004 };
+	const spirit = { ...position, y: 1405 };
+	const player = { key: 'player', positions: [position], facings: [{ timestamp: 3000, facingDegrees: 90 }] };
+	const replay = {
+		duration: 10_000,
+		actors: [player, { key: 'ghost', positions: [spirit] }],
+		overlays: [{ id: 'fixate', start: 0, end: 10_000, type: 'coiled-altar-spirit-fixation', actorKeys: ['ghost', 'player'] }],
+	};
+	const render = () => renderToString(createSSRApp(overlay, {
+		replay, unit: 1, mapDefinition, timestamp: 3000,
+		actorPositions: new Map([['player', projectReplayMapPosition(mapDefinition, position)],
+			['ghost', projectReplayMapPosition(mapDefinition, spirit)]]),
+	}));
+	assert.match(await render(), /GAZE HOLD/);
+	player.facings[0].facingDegrees = 270;
+	assert.doesNotMatch(await render(), /GAZE HOLD/);
 });

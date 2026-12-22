@@ -354,6 +354,145 @@ The generic replay contract and server maintainer notes live in
 registered server-side in `src/data/reviewReplayExtensions.ts` and renderer-side in
 `app/renderer/replay/replayExtensions.ts`.
 
+#### Coiled Altar (3429)
+
+Replay version **32** uses a unique coordinate-bearing initial cast (`1285847`)
+between successive coordinate-bearing fixation casts to associate earlier NPC
+observations with the correct spirit branch. This replaces the two-second
+ownership guess only where that evidence exists. Missing or multiple helpers
+retain the fallback and record their evidence status. Collapsed fixation casts
+do not receive a unique initial association. Only source-owned coordinates qualify.
+
+Observation boundaries are separate from aura ownership and missing-removal
+fallbacks. The first visibility interval can begin at its associated observed
+cast, including gaps longer than two seconds. True refixates retain their original
+timing and carried movement. `sourceIdentityEvidence`, `initialObservationEvidence`
+and optional `initialObservationAt` describe reconstruction evidence rather than
+an independently measured NPC trajectory. No movement constants were fitted.
+Deploy server and client version 32 together to invalidate old replay caches.
+Evidence and controls are in
+`analysis/coiled-altar/review/experiments/initial-observation-partition/`.
+
+Replay version **31** routes a fixation removal to the active source-and-target
+pair across reused WCL spirit identifiers. A later spawn can share a report actor
+and instance with an older creature whose aura is still applied. The October 18
+raw log confirms distinct creature GUIDs and 11.66 seconds of overlapping aura
+ownership. This prevents the older displayed fixation from ending at the newer
+spawn boundary. Source GUIDs are research evidence only. The application uses
+existing WCL fields and has no local-log dependency.
+
+If several active branches share both source and target, or an NPC death cannot
+identify one active branch, the reconstruction conservatively ends the reliable
+track and records `sourceIdentityAmbiguous` with its `endEvidence`. These are
+observation limits, not proof of individual NPC death. Missing removal events
+retain the previous fallback. Physical movement constants remain unchanged.
+The server and client must deploy version 31 together. Research and the raw-source
+proof are in `analysis/coiled-altar/review/experiments/heroic-contact-visuals/`.
+
+Replay version **30** can close a real player death window without an explicit
+resurrection offer when a later source action carries that player's own finite
+positive health (`resourceActor: 1`). This records the first confirmed active
+observation in the available feed, not the exact resurrection acceptance time.
+An action alone, target-owned health, passive healing and aura removal do not
+qualify. The required friendly stream now includes the narrow Spirit of Redemption
+**27827** application/refresh/removal events. Only its successful completion enables
+this inference. Known ghost intervals block acceptance, including actions at the
+same timestamp as their application/removal. A missing application paired with
+a refresh/removal conservatively covers the earlier interval.
+
+The paired research reproduced all fourteen archived v29 payloads, covering twelve
+full pulls and two bounded position datasets. Only Paladin130 in public report
+`LXh4FjJVcvkBt8qz`, fight 12, changed life intervals. Raw XY/facing, casts and mechanic
+overlays were identical. A real ghost-aura control includes positive-health casts,
+so health must retain its owner and form context. Direct processor callers without
+verified aura coverage keep implicit return inference disabled. Client and server
+must deploy version 30 together. Motion physics and its remaining visual-validation
+limits are unchanged.
+
+Replay version **29** excludes WCL death events explicitly marked `feign: true`
+from actual-death handling. The same predicate drives player lifecycle, Coiled
+fixation/Resonance closure and post-tuning spirit retirement, and Vashnik death
+evidence. Feigned events retain their owner-scoped coordinate observations and
+remain distinct from real deaths during deduplication. This fixes a Hunter left
+dead for minutes in the public video-validation report while still casting.
+It does not infer resurrection from arbitrary subsequent actions. The spirit
+physics profile remains v3.
+
+Apply this exclusion to the main death timeline as well. In a check of fight IDs
+1 through 44 in one report, 37 fights returned player deaths. The general stream
+contained 717 player death events. Dropping two Hunter events marked `feign: true`
+left the same 715 ordered (fight, target, timestamp) tuples as the dedicated
+`Deaths` query. Keep resurrection events in the original stream.
+
+Replay version **28** also separates the observed target pose used for gaze from
+the interpolated target position used for chase integration. Pairing a future
+interpolated coordinate with the last observed facing can invent a look-away and
+create a false spirit path. `sampleCoiledAltarGazePose` is shared by movement and
+the overlay, expires position/facing independently, and does not backfill a future
+gaze coordinate. Speed, initial delay and gaze-angle presets are unchanged by
+this correction. Server rules identify `coiled-spirit-v3` and its gaze-pose policy.
+Research and independent video calibration are under
+`analysis/coiled-altar/precision-round2/`. The broader validation remains active.
+
+Replay version **27** adds historical spirit rules and replaces six overlapping
+position feeds with one player-owned `All` feed, capped independently at 30 pages.
+The loader validates the coordinate owner against report player metadata for both
+source- and target-owned resources, including self-targeted events. Aura query
+arguments were not reliable position selectors. Optional failure preserves the
+base replay, marks enrichment incomplete, and prevents caching the degraded result.
+
+On the October 15 kill, version 27 retained 169,527 distinct player positions,
+up from 71,328 in version 26. It kept every previously recorded position and
+facing. These counts measure sample coverage. The full feed cost 21 pages.
+The previous optional feeds cost 18 pages, including one that exceeded its
+five-page cap and was discarded. Complete NPC
+position captures across five pulls yielded only spawn casts for spirits. Another
+broad NPC position feed would not supply continuous motion in those captures.
+
+Rules use report origin + fight offset and report region. The official tuning
+dates are October 13 US / October 14 EU. The activation date remains unresolved
+without further evidence. On Mythic, a first completed Dreadmarch with at least 12
+living roster players can resolve that date from its logged three or four targets.
+The 1,500 ms post-cast association window excludes later possession propagation.
+The rules overlay records whether the era comes from dates or this inference.
+Unknown regions/context remain explicit. Post-tuning target death retires that
+physical spirit, while coordinate-bearing new spawns can reuse a WCL instance.
+Historical aura-only refixations remain supported.
+
+The legacy 30° half-angle was experimental. The current 35° half-angle assumes
+the [10° widening in the hotfix notes](https://worldofwarcraft.blizzard.com/en-gb/news/24307310)
+refers to the full cone. If it refers to the half-angle, the result would be 40°.
+The absolute angle is unverified. Speed (4 yd/s) and the 2.2 s starting delay
+remain experimental. Immediate red glow does not establish
+that the movement delay vanished. The serialized profile drives simulation and
+gaze/lock labels together. Orb counts/radii are outside this spirit model.
+Dreadmarch targets and Eternal Nightfall duration already follow recorded events.
+
+Inferred samples retain their initial WCL anchor timestamp and age rather than
+presenting integration steps as fresh observations. Dashed actor diamonds and
+tooltips identify inference. The legend separates predicted overlap from logged
+Resonance on players. The player's location is not the spirits' meeting point.
+The research in `analysis/coiled-altar/research.md` contains five-pull diagnostics,
+VOD sampling/camera exclusions and the limited independent spatial evidence.
+Those checks do not establish a calibrated trajectory-accuracy percentage.
+
+For regression checks, sample gaze in raw WCL coordinates and project both
+the observer pose (including facing) and the spirit into the same map space
+for the label. Across 12 full archived v32 pulls in `initial-observation-partition/production-v32`,
+the label and simulation agreed at 104,964 samples taken every 100 ms starting
+2.2 s after each fixation. This checks projection consistency only.
+
+For movement calibration, count each paired Resonance application once and
+exclude damage-only evidence. Of ten paired applications, seven had exactly one
+active spirit per affected player. At the application time, four of those seven
+pairs were within 3.2 yd at all three integration steps tested (25, 10 and 5 ms).
+Only two unambiguous pairs were post-tuning. Keep the 25 ms step until independent
+video evidence supports changing it. Do not use these counts as an accuracy rate.
+
+Replay version changes require coordinated client and server deployment. The
+Coiled study preserves the Vashnik geometry and its archived research baseline.
+The shared version 29 correction also excludes feigned carrier/totem deaths.
+
 #### Vashnik (3455)
 
 The Vashnik extension provides three independently switchable layers: the

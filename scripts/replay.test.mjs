@@ -278,6 +278,23 @@ test('Coiled Altar refixates continue from the previously predicted position', (
 	assert.ok(afterSecondMovement.y > 3.5 && afterSecondMovement.y < 4);
 });
 
+test('Coiled Altar gaze does not release on an invented pose between two recorded gazes', () => {
+	const positions = coiledMovement.buildCoiledAltarSpiritPrediction({
+		start: 0,
+		end: 1000,
+		spiritPositions: [{ timestamp: 0, x: 0, y: 0, mapID: 1 }],
+		targetPositions: [
+			{ timestamp: 0, x: 1, y: 0, mapID: 1 },
+			{ timestamp: 1000, x: -1, y: 0, mapID: 1 },
+		],
+		targetFacings: [{ timestamp: 0, facingDegrees: 180 }, { timestamp: 1000, facingDegrees: 0 }],
+		parameters: { speedYardsPerSecond: 4, fixationMovementLockMs: 0, gazeHalfAngleDegrees: 30 },
+	});
+	// Each observed player pose looks at the stationary spirit. Combining the
+	// interpolated future coordinate with the old angle fabricates a look-away.
+	assert.equal(positions.every(p => p.x === 0 && p.y === 0), true);
+});
+
 test('Coiled Altar coordinate-only events do not refresh stale facing', () => {
 	const end = 4000;
 	const targetPositions = Array.from(
@@ -293,6 +310,61 @@ test('Coiled Altar coordinate-only events do not refresh stale facing', () => {
 	});
 
 	assert.ok(positions.at(-1).x > 1.1 && positions.at(-1).x < 1.3);
+});
+
+test('Coiled Altar gaze poses require preceding independently fresh position and facing', () => {
+	const positions = [
+		{ timestamp: 1000, x: 3, y: 4, mapID: 1 },
+		{ timestamp: 2000, x: 30, y: 40, mapID: 1 },
+	];
+	const facings = [{ timestamp: 900, facingDegrees: 20 }];
+	assert.equal(coiledMovement.sampleCoiledAltarGazePose(positions, facings, 999), null);
+	const pose = coiledMovement.sampleCoiledAltarGazePose(positions, facings, 1500);
+	assert.equal(pose.x, 3);
+	assert.equal(pose.y, 4);
+	assert.equal(pose.positionAge, 500);
+	assert.equal(pose.facingAge, 600);
+	assert.equal(coiledMovement.sampleCoiledAltarGazePose(positions, facings, 3501), null);
+	assert.equal(coiledMovement.sampleCoiledAltarGazePose(
+		positions, [{ timestamp: 5000, facingDegrees: 20 }], 5000,
+	), null);
+	assert.equal(coiledMovement.sampleCoiledAltarGazePose(
+		positions, [{ timestamp: 1600, facingDegrees: 20 }], 1500,
+	), null);
+});
+
+test('Coiled Altar inferred samples retain the real anchor age across movement and refixation', () => {
+	const data = {
+		duration: 6000,
+		actors: [
+			{ key: 'spirit', positions: [{ timestamp: 500, x: 0, y: 0, mapID: 1 }] },
+			{ key: 'target', positions: Array.from({ length: 13 }, (_, index) => ({ timestamp: index * 500, x: 100, y: 0, mapID: 1 })),
+				facings: Array.from({ length: 13 }, (_, index) => ({ timestamp: index * 500, facingDegrees: 90 })) },
+		],
+		overlays: [
+			{ type: coiledMovement.COILED_ALTAR_FIXATION_OVERLAY_TYPE, start: 1000, end: 4000, actorKeys: ['spirit', 'target'] },
+			{ type: coiledMovement.COILED_ALTAR_FIXATION_OVERLAY_TYPE, start: 4000, end: 6000, actorKeys: ['spirit', 'target'] },
+		],
+	};
+	const sampled = coiledMovement.sampleCoiledAltarSpiritPosition(data, data.actors[0], 5000);
+	assert.equal(sampled.provenance, 'inferred');
+	assert.equal(sampled.interpolated, false);
+	assert.equal(sampled.observedAt, 500);
+	assert.equal(sampled.age, 4500);
+	assert.ok(sampled.x > 0);
+});
+
+test('Coiled Altar replay rules widen gaze without changing the historical default', () => {
+	const input = { start: 0, end: 3000, spiritPositions: [{ timestamp: 0, x: 0, y: 0, mapID: 1 }],
+		targetPositions: [{ timestamp: 0, x: 10, y: 0, mapID: 1 }, { timestamp: 3000, x: 10, y: 0, mapID: 1 }],
+		targetFacings: [{ timestamp: 0, facingDegrees: 147 }, { timestamp: 2000, facingDegrees: 147 }] };
+	const old = coiledMovement.buildCoiledAltarSpiritPrediction(input);
+	const parameters = coiledMovement.coiledAltarMotionParameters({ overlays: [{ type: 'coiled-altar-model-rules', data: { gazeHalfAngleDegrees: 35 } }] });
+	const newer = coiledMovement.buildCoiledAltarSpiritPrediction({ ...input, parameters });
+	assert.ok(old.at(-1).x > 0);
+	assert.equal(newer.at(-1).x, 0);
+	assert.equal(coiledMovement.coiledAltarMotionParameters({ overlays: [] }).gazeHalfAngleDegrees, 30);
+	assert.equal(coiledMovement.coiledAltarMotionParameters({ overlays: [{ type: 'coiled-altar-model-rules', data: { gazeHalfAngleDegrees: NaN } }] }).gazeHalfAngleDegrees, 30);
 });
 
 test('Coiled Altar repeated unchanged facing observations keep gaze state fresh', () => {
