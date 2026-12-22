@@ -34,22 +34,26 @@ function averageLuminance(
 	const safeLeft = Math.max(0, Math.floor(left));
 	const safeTop = Math.max(0, Math.floor(top));
 	const safeRight = Math.min(imageWidth, Math.max(safeLeft + 1, Math.ceil(right)));
-	const safeBottom = Math.min(imageHeight, Math.max(safeTop + 1, Math.ceil(bottom)));
+	const safeBottom = Math.min(imageHeight, Math.ceil(bottom));
 	if (safeLeft >= imageWidth || safeTop >= imageHeight) return 0;
 	let total = 0;
-	let samples = 0;
+	let coverage = 0;
 
 	for (let y = safeTop; y < safeBottom; y++) {
+		// At 360p a symbol spans only 2.67 rows. A sliver of a neighboring
+		// symbol should contribute only its share of the sampling interval.
+		const weight = Math.min(y + 1, bottom) - Math.max(y, top);
 		for (let x = safeLeft; x < safeRight; x++) {
 			const pixelOffset = (y * imageWidth + x) * 4;
-			total += pixels[pixelOffset] * 0.2126
+			const luminance = pixels[pixelOffset] * 0.2126
 				+ pixels[pixelOffset + 1] * 0.7152
 				+ pixels[pixelOffset + 2] * 0.0722;
-			samples++;
+			total += luminance * weight;
+			coverage += weight;
 		}
 	}
 
-	return samples > 0 ? total / samples : 0;
+	return coverage > 0 ? total / coverage : 0;
 }
 
 function decodeReviewSyncMarkerPixels(

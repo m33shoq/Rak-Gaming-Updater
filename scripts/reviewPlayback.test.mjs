@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
@@ -308,6 +310,58 @@ test('an explicit video link keeps its timestamp when opened over a custom pull'
 	await settle();
 	assert.equal(playback.syncUnavailable.value, true);
 	assert.deepEqual(calls, [['load', 'older', true, 42]]);
+});
+
+test('the shipped OBS overlay and the updater agree for a full 16-bit timestamp cycle', async () => {
+	const marker = await vite.ssrLoadModule('/reviewSyncMarker.ts');
+	const html = readFileSync(new URL('../app/obs/rg-sync-overlay.html', import.meta.url), 'utf8');
+	const overlay = {
+		document: { getElementById: () => ({ getContext: () => ({ fillRect() {} }) }) },
+		setTimeout() {},
+	};
+	runInNewContext(html.split('<script>')[1].split('</script>')[0], overlay);
+	const cycleStart = 6553600 * 270000;
+	for (let i = -32768; i < 32768; i++) {
+		const timestamp = cycleStart + 100 * i;
+		const symbols = overlay.encode(timestamp + 99);
+		assert.equal(marker.decodeReviewSyncMarkerPayload(symbols, timestamp + 15000).timestampMs, timestamp);
+	}
+});
+
+test('360p sync strip survives half-pixel vertical placement without accepting a blank frame', async t => {
+	const marker = await vite.ssrLoadModule('/reviewSyncMarker.ts');
+	const { decodeReviewSyncMarkerImage } = await vite.ssrLoadModule('/renderer/reviewSyncMarkerDecoder.ts');
+	const data = new Uint8ClampedArray(4 * 48 * 4);
+	globalThis.Image = class {
+		naturalWidth = 4;
+		naturalHeight = 48;
+		set src(value) { this.onload(); }
+	};
+	globalThis.document = {
+		createElement: () => ({ getContext: () => ({
+			drawImage() {},
+			getImageData: () => ({ width: 4, height: 48, data }),
+		}) }),
+	};
+	t.after(() => { delete globalThis.Image; delete globalThis.document; });
+	const timestamp = 1788957897700;
+	const symbols = marker.encodeReviewSyncMarkerPayload(timestamp);
+	const luminance = [23, 95, 166, 246];
+	const bounds = y => marker.getDisplayedReviewSyncMarkerBounds({ x: 0, y, width: 640, height: 360 });
+	await assert.rejects(decodeReviewSyncMarkerImage('blank', bounds(0), timestamp), /not detected/);
+	// Each output row averages three rows of the 1080p overlay. Only the first
+	// two columns of this crop contain the strip at 360p.
+	for (let y = 0; y < 48; y++) {
+		let total = 0;
+		for (let row = 3 * y; row < 3 * y + 3; row++) {
+			total += luminance[symbols[Math.floor((row - 4) / 8)]] ?? 30;
+		}
+		data.fill(Math.round(total / 3), 16 * y, 16 * y + 8);
+	}
+	for (const shift of [-0.5, 0, 0.5]) {
+		const result = await decodeReviewSyncMarkerImage('strip', bounds(shift), timestamp);
+		assert.equal(result.timestampMs, timestamp);
+	}
 });
 
 test('a delayed sync failure from the previous video stays off the new video', async t => {
