@@ -26,7 +26,8 @@ watch(darkMode, enabled => {
 const context = shallowRef<ReviewTimelineWindowContext | null>(null);
 const cursorPercent = ref(0);
 const isPlayerPlaying = ref(false);
-const timelinePlayback = createReviewTimelinePlayback(cursorPercent, isPlayerPlaying);
+const hasRecording = computed(() => Boolean(context.value?.hasRecording));
+const timelinePlayback = createReviewTimelinePlayback(cursorPercent, isPlayerPlaying, hasRecording);
 const emptyCooldownData: reviewFightCooldownData = {
 	catalogVersion: 0,
 	cooldownGroups: [],
@@ -41,12 +42,11 @@ const timelineError = computed(() => (
 	reviewsStore.getFightCooldownError || reviewsStore.getFightEventsError
 ));
 
-async function applyContext(nextContext: ReviewTimelineWindowContext | null) {
-	if (!nextContext) return;
+function applyContext(nextContext: ReviewTimelineWindowContext) {
 	context.value = nextContext;
 	cursorPercent.value = nextContext.cursorPercent;
 	isPlayerPlaying.value = nextContext.playing === true;
-	await reviewsStore.hydrateTimelineWindowContext(nextContext);
+	reviewsStore.hydrateTimelineWindowContext(nextContext);
 	const selectedFight = nextContext.reportDetails.fights.find(fight => fight.id === nextContext.fightID);
 	// Requests cannot be transferred between renderer processes. Revalidate the
 	// selected pull locally; timestamped snapshots make this a cache hit when the
@@ -106,7 +106,12 @@ watch(() => reviewsStore.timelineWindowDataRevision, () => {
 }, { flush: 'sync' });
 
 useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_UPDATED, (_event, nextContext: ReviewTimelineWindowContext) => {
-	void applyContext(nextContext);
+	try {
+		applyContext(nextContext);
+	} catch (error) {
+		log.error('Failed to apply detached review timeline', error);
+		ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'context-unavailable' });
+	}
 });
 
 useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_CURSOR_UPDATED, (_event, nextCursorPercent: number) => {
@@ -117,21 +122,10 @@ useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_UPDATED, (_event, playing: boolean)
 	if (typeof playing === 'boolean') isPlayerPlaying.value = playing;
 });
 
-onMounted(async () => {
+onMounted(() => {
 	window.addEventListener('keydown', forwardPlayerHotkey, true);
 	window.addEventListener('beforeunload', publishAllTimelineData);
-	try {
-		const initialContext = await ipc.invoke(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_GET) as ReviewTimelineWindowContext | null;
-		if (!initialContext) {
-			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'context-unavailable' });
-			return;
-		}
-		await applyContext(initialContext);
-		ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_READY);
-	} catch (error) {
-		log.error('Failed to initialize detached review timeline', error);
-		ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'context-unavailable' });
-	}
+	ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_READY);
 });
 
 onBeforeUnmount(() => {
@@ -182,7 +176,8 @@ onBeforeUnmount(() => {
 				@open-death="deathID => sendAction({ type: 'open-death', deathID })"
 				@seek-pull="(fightID, timestampSeconds) => sendAction({ type: 'seek-pull', fightID, timestampSeconds })"
 				@open-pull-death="(fightID, deathID) => sendAction({ type: 'open-pull-death', fightID, deathID })"
-				@toggle-playback="sendAction({ type: 'toggle-playback' })"
+				@set-playing="sendAction({ type: 'set-playing', playing: $event })"
+				@step="sendAction({ type: 'step', seconds: $event })"
 			/>
 			<div v-else class="flex h-full items-center justify-center text-sm text-neutral-500">Loading timeline...</div>
 		</main>

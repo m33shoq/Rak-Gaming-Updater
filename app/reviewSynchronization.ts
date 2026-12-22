@@ -1,3 +1,5 @@
+export const YOUTUBE_DELAY_OFFSET_SECONDS = 5;
+
 export type ReviewSyncMarkerAnchor = {
 	videoId: string;
 	videoTimeSeconds: number;

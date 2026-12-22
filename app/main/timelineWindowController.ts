@@ -46,7 +46,6 @@ function clamp(value: number, minimum: number, maximum: number) {
 export default class TimelineWindowController {
 	private timelineWindow: BrowserWindow | null = null;
 	private context: ReviewTimelineWindowContext | null = null;
-	private pendingContext: ReviewTimelineWindowContext | null = null;
 	private timelineRendererReady = false;
 	private closeReason: ReviewTimelineReattachReason | null = null;
 	private focusMainAfterClose = false;
@@ -84,7 +83,6 @@ export default class TimelineWindowController {
 	destroyForQuit() {
 		this.destroyingForQuit = true;
 		this.context = null;
-		this.pendingContext = null;
 		this.timelineRendererReady = false;
 		this.closeReason = null;
 		this.focusMainAfterClose = false;
@@ -110,7 +108,7 @@ export default class TimelineWindowController {
 	}
 
 	private sendContext() {
-		if (!this.timelineWindow || this.timelineWindow.isDestroyed() || !this.context) return;
+		if (!this.timelineRendererReady || !this.timelineWindow || this.timelineWindow.isDestroyed() || !this.context) return;
 		this.timelineWindow.webContents.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_UPDATED, this.context);
 	}
 
@@ -124,7 +122,6 @@ export default class TimelineWindowController {
 		if (!this.timelineWindow || this.timelineWindow.isDestroyed()) {
 			this.timelineWindow = null;
 			this.context = null;
-			this.pendingContext = null;
 			this.timelineRendererReady = false;
 			if (focusMainAfterClose) this.focusMainWindow();
 			return;
@@ -253,7 +250,6 @@ export default class TimelineWindowController {
 		}
 
 		this.destroyingForQuit = false;
-		this.pendingContext = null;
 		this.timelineRendererReady = false;
 		this.closeReason = null;
 		this.focusMainAfterClose = false;
@@ -324,7 +320,6 @@ export default class TimelineWindowController {
 			this.clearBoundsSettleTimeout();
 			if (this.timelineWindow === child) this.timelineWindow = null;
 			this.context = null;
-			this.pendingContext = null;
 			this.timelineRendererReady = false;
 			const reason = this.closeReason || 'timeline-closed';
 			const shouldFocusMain = this.focusMainAfterClose;
@@ -367,16 +362,13 @@ export default class TimelineWindowController {
 			return { detached: Boolean(this.timelineWindow && !this.timelineWindow.isDestroyed()) };
 		});
 
-		ipcMain.handle(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_GET, event => {
-			if (!this.isTimelineRenderer(event.sender)) return null;
-			return this.context;
-		});
-
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_SET, (event, context: ReviewTimelineWindowContext) => {
-			if (!this.isMainRenderer(event.sender) || !context?.reportCode || !context?.fightID) return;
-			if (!this.timelineRendererReady) {
-				this.pendingContext = context;
-				return;
+			if (!this.isMainRenderer(event.sender) || !this.context || !context?.reportCode || !context?.fightID) return;
+			// Opening transfers all cached pulls. Subsequent snapshots contain only
+			// the selected pull, so keep the other pulls until the child is listening.
+			if (!this.timelineRendererReady && this.context.reportCode === context.reportCode) {
+				const cached = this.context.dataSnapshot.fights.filter(fight => fight.fightID !== context.fightID);
+				context.dataSnapshot.fights = [...cached, ...context.dataSnapshot.fights];
 			}
 			this.context = context;
 			this.sendContext();
@@ -385,24 +377,23 @@ export default class TimelineWindowController {
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_READY, event => {
 			if (!this.isTimelineRenderer(event.sender)) return;
 			this.timelineRendererReady = true;
-			if (!this.pendingContext) return;
-			this.context = this.pendingContext;
-			this.pendingContext = null;
 			this.sendContext();
 		});
 
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_CURSOR_SET, (event, cursorPercent: number) => {
 			if (!this.isMainRenderer(event.sender) || !Number.isFinite(cursorPercent)) return;
-			if (this.context) this.context.cursorPercent = cursorPercent;
-			if (this.timelineWindow && !this.timelineWindow.isDestroyed()) {
+			if (!this.context) return;
+			this.context.cursorPercent = cursorPercent;
+			if (this.timelineRendererReady && this.timelineWindow && !this.timelineWindow.isDestroyed()) {
 				this.timelineWindow.webContents.send(IPC_EVENTS.TIMELINE_WINDOW_CURSOR_UPDATED, cursorPercent);
 			}
 		});
 
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_SET, (event, playing: boolean) => {
 			if (!this.isMainRenderer(event.sender) || typeof playing !== 'boolean') return;
-			if (this.context) this.context.playing = playing;
-			if (this.timelineWindow && !this.timelineWindow.isDestroyed()) {
+			if (!this.context) return;
+			this.context.playing = playing;
+			if (this.timelineRendererReady && this.timelineWindow && !this.timelineWindow.isDestroyed()) {
 				this.timelineWindow.webContents.send(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_UPDATED, playing);
 			}
 		});

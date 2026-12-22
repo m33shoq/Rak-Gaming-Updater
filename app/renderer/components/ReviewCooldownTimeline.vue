@@ -16,6 +16,7 @@ import {
 	type ReviewTimelinePlayback,
 } from '@/renderer/composables/useReviewTimelinePlayback';
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
+import { formatReviewFightTime as formatEventTime } from '@/renderer/reviewPlayback';
 import { buildCollapsedBossCastMarkers, sortBossCastAbilitiesByFirstOccurrence } from '@/renderer/utils/bossCastAggregation';
 import { useBossCastTooltipLayout } from '@/renderer/utils/bossCastTooltipLayout';
 import {
@@ -64,7 +65,8 @@ const emit = defineEmits<{
 	openDeath: [deathID: number];
 	seekPull: [fightID: number, timestampSeconds: number];
 	openPullDeath: [fightID: number, deathID: number];
-	togglePlayback: [];
+	setPlaying: [playing: boolean];
+	step: [seconds: number];
 	detach: [];
 	'update:expanded': [expanded: boolean];
 	'update:viewMode': [viewMode: ReviewTimelineViewMode];
@@ -1268,14 +1270,6 @@ function formatTime(seconds: number) {
 	const minutes = Math.floor(safeSeconds / 60);
 	const remainingSeconds = Math.floor(safeSeconds % 60);
 	return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
-}
-
-function formatEventTime(seconds: number) {
-	const roundedTenths = Math.round(Math.max(0, seconds) * 10);
-	const minutes = Math.floor(roundedTenths / 600);
-	const remainingTenths = roundedTenths % 600;
-	const remainingSeconds = (remainingTenths / 10).toFixed(1).padStart(4, '0');
-	return `${minutes}:${remainingSeconds}`;
 }
 
 function getPhaseTimeLabel(timestampSeconds: number) {
@@ -2751,7 +2745,8 @@ function onCompactTimelineHeaderClick() {
 				:report-code="reviewsStore.selectedReportCode"
 				:fight-i-d="reviewsStore.selectedFightID"
 				@seek="emit('seek', $event)"
-				@toggle-playback="emit('togglePlayback')"
+				@set-playing="emit('setPlaying', $event)"
+				@step="emit('step', $event)"
 			/>
 		</div>
 

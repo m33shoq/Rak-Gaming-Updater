@@ -1,5 +1,5 @@
 import log from 'electron-log/renderer';
-import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 import { buildSelectableReviewReports, pinReviewReportCode } from '@/reviewReports';
@@ -13,8 +13,7 @@ type LoadStatus = 'idle' | 'loading' | 'refreshing' | 'ready' | 'error';
 
 type ReviewReportDataOptions = {
 	mergeTimelineData: (snapshot: ReviewTimelineWindowDataSnapshot) => void;
-	onReportChanged: (reportCode: string | null) => void;
-	onFightChanged: (fightID: number | null) => void;
+	onFightChanged: () => void;
 };
 
 export function useReviewReportData(options: ReviewReportDataOptions) {
@@ -35,8 +34,6 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 	const reportDataPromises = new Map<string, Promise<reportDetails | null>>();
 	const reportListPromises = new Map<string, Promise<boolean>>();
 	let reportSelectionGeneration = 0;
-	let timelineContextHydrationGeneration = 0;
-	let timelineContextHydrating = false;
 	let reportListRequested = false;
 	let reportListLoadedAt = 0;
 
@@ -105,18 +102,30 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 		return normalizedDetails;
 	}
 
-	async function hydrateTimelineWindowContext(context: ReviewTimelineWindowContext): Promise<void> {
-		const generation = ++timelineContextHydrationGeneration;
+	function setSelectedReport(reportCode: string | null): void {
+		if (selectedReportCode.value === reportCode) return;
 		reportSelectionGeneration++;
-		timelineContextHydrating = true;
+		selectedReportCode.value = reportCode;
+		selectedFightID.value = null;
+		reportDetails.value = reportCode ? reportDetailsByCode.value[reportCode] || null : null;
+		if (reportCode) void requestReportData();
+	}
+
+	function setSelectedFight(fightID: number | null): void {
+		if (selectedFightID.value === fightID) return;
+		selectedFightID.value = fightID;
+		if (fightID) options.onFightChanged();
+	}
+
+	// The detached window receives a snapshot. Only the main window makes selections.
+	function hydrateTimelineWindowContext(context: ReviewTimelineWindowContext): void {
+		reportSelectionGeneration++;
 		selectedReportCode.value = context.reportCode;
 		reportDetails.value = cacheReportDetails(context.reportCode, context.reportDetails);
 		selectedFightID.value = context.fightID;
 		if (context.dataSnapshot?.reportCode === context.reportCode) {
 			options.mergeTimelineData(context.dataSnapshot);
 		}
-		await nextTick();
-		if (generation === timelineContextHydrationGeneration) timelineContextHydrating = false;
 	}
 
 	async function requestReports(endTime?: number, force = false): Promise<boolean> {
@@ -287,24 +296,6 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 		if (selectedReportCode.value) void refreshSelectedReportAfterWclReady();
 	}
 
-
-	watch(selectedReportCode, (newValue, oldValue) => {
-		if (timelineContextHydrating) return;
-		if (newValue !== oldValue) {
-			reportSelectionGeneration++;
-			selectedFightID.value = null;
-			reportDetails.value = newValue ? reportDetailsByCode.value[newValue] || null : null;
-			options.onReportChanged(newValue);
-			log.info('Selected report changed:', newValue);
-			if (newValue) void requestReportData();
-		}
-	}, { flush: 'sync' });
-
-	watch(selectedFightID, (newValue, oldValue) => {
-		if (timelineContextHydrating) return;
-		if (newValue !== oldValue) options.onFightChanged(newValue);
-	});
-
 	return {
 		getReportDetails,
 		getReports,
@@ -333,5 +324,7 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 		selectedReportDetailsStatus,
 		setReportDetails,
 		setReports,
+		setSelectedFight,
+		setSelectedReport,
 	};
 }

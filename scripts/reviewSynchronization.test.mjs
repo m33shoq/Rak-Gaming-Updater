@@ -9,15 +9,15 @@ const js = ts.transpileModule(source, {
 }).outputText;
 const sync = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 
-const seekCoordinatorSource = readFileSync(
-	new URL('../app/renderer/reviewSeekCoordinator.ts', import.meta.url),
+const playbackSource = readFileSync(
+	new URL('../app/renderer/reviewPlayback.ts', import.meta.url),
 	'utf8',
 );
-const seekCoordinatorJs = ts.transpileModule(seekCoordinatorSource, {
+const playbackJs = ts.transpileModule(playbackSource, {
 	compilerOptions: { module: ts.ModuleKind.ESNext },
 }).outputText;
-const seekCoordinator = await import(
-	`data:text/javascript;base64,${Buffer.from(seekCoordinatorJs).toString('base64')}`
+const playback = await import(
+	`data:text/javascript;base64,${Buffer.from(playbackJs).toString('base64')}`
 );
 
 test('video/log timestamp mapping is reversible with and without an anchor', () => {
@@ -125,26 +125,33 @@ test('manual reads can apply a significant measurement immediately', () => {
 
 test('interactive review seeks preserve paused playback', () => {
 	for (const source of ['timeline', 'comparison', 'detached-timeline', 'hotkey']) {
-		assert.equal(seekCoordinator.shouldPlayReviewSeek(source, false), false);
-		assert.equal(seekCoordinator.shouldPlayReviewSeek(source, true), true);
+		assert.equal(playback.shouldPlayReviewSeek(source, false), false);
+		assert.equal(playback.shouldPlayReviewSeek(source, true), true);
 	}
 });
 
 test('selection and deep-link seeks retain autoplay behavior', () => {
 	for (const source of ['fight-selection', 'report-selection', 'video-selection', 'deep-link']) {
-		assert.equal(seekCoordinator.shouldPlayReviewSeek(source, false), true);
+		assert.equal(playback.shouldPlayReviewSeek(source, false), true);
 	}
 });
 
+test('the timeline and replay roll over at the same tenth of a second', () => {
+	assert.equal(playback.formatReviewFightTime(0), '0:00.0');
+	assert.equal(playback.formatReviewFightTime(59.94), '0:59.9');
+	assert.equal(playback.formatReviewFightTime(59.99), '1:00.0');
+	assert.equal(playback.formatReviewFightTime(125.25), '2:05.3');
+});
+
 test('player time updates reject the stale side of an app-issued seek', () => {
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(10, 40, 10), false);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(10, 40, 39.8), true);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(10, 40, 80), false);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(40, 10, 40), false);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(40, 10, 10.2), true);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(40, 10, 1), false);
+	assert.equal(playback.hasReviewSeekReachedTarget(10, 40, 10), false);
+	assert.equal(playback.hasReviewSeekReachedTarget(10, 40, 39.8), true);
+	assert.equal(playback.hasReviewSeekReachedTarget(10, 40, 80), false);
+	assert.equal(playback.hasReviewSeekReachedTarget(40, 10, 40), false);
+	assert.equal(playback.hasReviewSeekReachedTarget(40, 10, 10.2), true);
+	assert.equal(playback.hasReviewSeekReachedTarget(40, 10, 1), false);
 
 	// Frame stepping needs a tighter tolerance than ordinary multi-second seeks.
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(10, 10 + 1 / 30, 10), false);
-	assert.equal(seekCoordinator.hasReviewSeekReachedTarget(10, 10 + 1 / 30, 10.03), true);
+	assert.equal(playback.hasReviewSeekReachedTarget(10, 10 + 1 / 30, 10), false);
+	assert.equal(playback.hasReviewSeekReachedTarget(10, 10 + 1 / 30, 10.03), true);
 });

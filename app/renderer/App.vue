@@ -26,11 +26,13 @@ import { useBackupStatusStore } from '@/renderer/store/BackupStatusStore';
 import { getElectronStoreRef } from '@/renderer/store/ElectronRefStore';
 
 import { useIpcOn } from '@/renderer/composables/useIpcOn';
+import { useReviewTimelinePublisher } from '@/renderer/composables/useReviewTimelineWindowBridge';
 import { useAppVersion } from '@/renderer/composables/useAppVersion';
 
 // initialize all stores
 const loginStore = useLoginStore();
 const reviewsStore = useReviewsStore();
+useReviewTimelinePublisher(reviewsStore);
 const uploadedFilesStore = useUploadedFilesStore();
 const connectedClientsStore = useConnectedClientsStore();
 const backupStatusStore = useBackupStatusStore();
@@ -71,7 +73,9 @@ const tabs = [
 	{ name: 'obs-integration', label: 'tabname.obs_integration', svg: 'obs', component: TabObsIntegration }
 ];
 
+let pendingDeepLink: AbortController | undefined;
 function selectTab(tabName: string) {
+	pendingDeepLink?.abort();
 	selectedTab.value = tabName;
 	log.debug(`Selected tab: ${tabName}`);
 }
@@ -114,10 +118,14 @@ async function handleDeepLink(payload: AppDeepLinkPayload) {
 		return;
 	}
 
+	pendingDeepLink?.abort();
+	pendingDeepLink = new AbortController();
+	const { signal } = pendingDeepLink;
 	let timeout = 15000; // 15 seconds
 	while (!loginStore.isConnected && timeout > 0) {
 		// Wait for login to complete, but timeout after 15 seconds to avoid infinite loop
 		await new Promise(resolve => setTimeout(resolve, 500));
+		if (signal.aborted) return;
 		timeout -= 500;
 	}
 
@@ -126,12 +134,16 @@ async function handleDeepLink(payload: AppDeepLinkPayload) {
 		return;
 	}
 
-	selectTab('reviews');
-	const result = await reviewsStore.openVideoFromDeepLink(payload.videoId, payload.timestampSeconds);
+	// Resolve the destination before mounting the player so startup cannot
+	// play the previous selection while the catalog lookup is in flight.
+	const result = await reviewsStore.openVideoFromDeepLink(payload.videoId, payload.timestampSeconds, signal);
+	if (!result || signal.aborted) return;
 	if (!result.success) {
 		log.info('Failed to open review link from deep link', { payload, error: result.error });
 		showError(result.error || 'Failed to open review link.');
+		return;
 	}
+	selectTab('reviews');
 	log.info('Handled deep link', payload);
 }
 

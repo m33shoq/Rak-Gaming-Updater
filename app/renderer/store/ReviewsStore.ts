@@ -1,17 +1,17 @@
 import { defineStore } from 'pinia';
 import { computed } from 'vue';
+import { buildReviewPhaseMarkers } from '@/reviewPhaseTransitions';
 import { IPC_EVENTS } from '@/events';
 
-import { useYoutubeVideoInfo } from '@/renderer/composables/useYoutubeVideoInfo';
 import { useIpcOn } from '@/renderer/composables/useIpcOn';
 import { useReviewBossCastPreferences } from '@/renderer/composables/useReviewBossCastPreferences';
 import { useReviewFightData } from '@/renderer/composables/useReviewFightData';
+import { useReviewPlaybackSession } from '@/renderer/composables/useReviewPlaybackSession';
 import { useReviewReportData } from '@/renderer/composables/useReviewReportData';
 import { useReviewTimelineWindowState } from '@/renderer/composables/useReviewTimelineWindowState';
 import { useReviewVideoSelection } from '@/renderer/composables/useReviewVideoSelection';
 
 export const useReviewsStore = defineStore('Reviews', () => {
-	const { youtubeVideoInfo, refreshYoutubeVideoInfo } = useYoutubeVideoInfo();
 	const {
 		displayMode: bossCastDisplayMode,
 		ensurePreferencesLoaded: ensureBossCastPreferencesLoaded,
@@ -26,7 +26,6 @@ export const useReviewsStore = defineStore('Reviews', () => {
 	const {
 		detached: timelineWindowDetached,
 		expanded: timelineExpanded,
-		flushPendingActions: flushPendingTimelineWindowActions,
 		hasPendingActions: hasPendingTimelineWindowActions,
 		registerActionHandler: registerTimelineWindowActionHandler,
 		returnToReviewsRevision: timelineWindowReturnToReviewsRevision,
@@ -36,7 +35,6 @@ export const useReviewsStore = defineStore('Reviews', () => {
 			void reloadBossCastPreferences();
 		},
 	});
-	let ensureSelectedVideoIsAvailable: (reportCode: string | null) => void = () => undefined;
 	const {
 		getReportDetails,
 		getReports,
@@ -65,9 +63,10 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		selectedReportDetailsStatus,
 		setReportDetails,
 		setReports,
+		setSelectedReport,
+		setSelectedFight,
 	} = useReviewReportData({
 		mergeTimelineData: snapshot => mergeTimelineWindowDataSnapshot(snapshot),
-		onReportChanged: reportCode => ensureSelectedVideoIsAvailable(reportCode),
 		onFightChanged: () => {
 			void requestFightEvents();
 			void requestFightCooldowns();
@@ -129,26 +128,6 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		const reportCode = selectedReportCode.value;
 		return Boolean(reportCode && isReportPinnedForSession(reportCode));
 	});
-	const {
-		consumePendingDirectVideoSeekSeconds,
-		ensureSelectedVideoIsAvailable: ensureSelectedVideoIsAvailableFromSelection,
-		getSelectedVideoId,
-		openVideoFromDeepLink,
-		pendingDirectVideoSeekSeconds,
-		selectedVideoInfo,
-		setSelectedVideoInfo,
-		videoList,
-	} = useReviewVideoSelection({
-		youtubeVideoInfo,
-		refreshYoutubeVideoInfo,
-		selectedReportCode,
-		selectedReportIsCustom,
-		selectedReport: getSelectedReport,
-		reportDetails,
-		selectedFightID,
-		selectedFight: getSelectedFight,
-	});
-	ensureSelectedVideoIsAvailable = ensureSelectedVideoIsAvailableFromSelection;
 	const getReportTimeOffset = computed(() => {
 		return getSelectedReport.value?.startTime ?? getReportDetails.value?.startTime ?? 0;
 	});
@@ -165,18 +144,42 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		return offset + fightOffset;
 	});
 
-	const getFightStartRelativeToVideo = computed(() => {
-		const videoStart = selectedVideoInfo.value?.startTime || 0;
-		const fightStart = getFightStartTime.value || 0;
-		return fightStart - videoStart;
-	});
-
 	const getFightDuration = computed(() => {
 		const selected = getSelectedFight.value;
 		if (!selected) return 0;
 		return selected.endTime - selected.startTime;
 	});
 
+	const phaseTransitions = computed(() => buildReviewPhaseMarkers(
+		getReportDetails.value?.phases, getSelectedFight.value, getFightDuration.value,
+	));
+	const playback = useReviewPlaybackSession(getFightStartTime, getFightDuration);
+	const {
+		cancelPendingPlayback,
+		openCustomReport,
+		openVideoFromDeepLink,
+		requestFightSeek,
+		requestSelectionPlayback,
+		selectFight,
+		selectReport,
+		selectVideo,
+		youtubeVideoInfo,
+		videoCatalogStatus,
+		videoList,
+	} = useReviewVideoSelection({
+		playback,
+		requestReportDataForCode,
+		pinReportForSession,
+		setSelectedReport,
+		setSelectedFight,
+		selectedReportCode,
+		selectedReportIsCustom,
+		selectedReport: getSelectedReport,
+		fightStartMs: getFightStartTime,
+		reportDetails,
+		selectedFightID,
+		selectedFight: getSelectedFight,
+	});
 	useIpcOn(IPC_EVENTS.SOCKET_WCL_READY_CALLBACK, () => {
 		// A reconnect can mean the server was deployed with a new cooldown catalog,
 		// encounter-alert registry, or boss-cast enrichment. Wait until this socket's
@@ -199,8 +202,9 @@ export const useReviewsStore = defineStore('Reviews', () => {
 
 	return {
 		youtubeVideoInfo,
-		selectedVideoInfo,
-		pendingDirectVideoSeekSeconds,
+		videoCatalogStatus,
+		playback,
+		phaseTransitions,
 		timelineWindowDetached,
 		timelineExpanded,
 		timelineViewMode,
@@ -215,13 +219,13 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		olderReportsLoading,
 		olderReportsError,
 		hasOlderReports,
-		selectedReportCode,
+		selectedReportCode: computed({ get: () => selectedReportCode.value, set: selectReport }),
 		selectedReportIsCustom,
 		reportDetails,
 		selectedReportDetailsStatus,
 		selectedReportDetailsError,
 		isSelectedReportDetailsLoading,
-		selectedFightID,
+		selectedFightID: computed({ get: () => selectedFightID.value, set: selectFight }),
 		savedFightEvents,
 		savedFightCooldowns,
 		savedFightBossCasts,
@@ -239,9 +243,11 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		setReports,
 		pinReportForSession,
 
-		getSelectedVideoId,
-		setSelectedVideoInfo,
-		consumePendingDirectVideoSeekSeconds,
+		selectVideo,
+		cancelPendingPlayback,
+		requestFightSeek,
+		requestSelectionPlayback,
+		selectReport,
 		getSelectedReport,
 		getReportDetails,
 		setReportDetails,
@@ -275,12 +281,10 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		getReportTimeOffset,
 		getFightStartTimeOffset,
 		getFightStartTime,
-		getFightStartRelativeToVideo,
 		getFightDuration,
 		hydrateTimelineWindowContext,
 		createTimelineWindowDataSnapshot,
 		registerTimelineWindowActionHandler,
-		flushPendingTimelineWindowActions,
 
 		requestReports,
 		requestReportData,
@@ -298,6 +302,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		isBossCastAbilityEnabled,
 		setBossCastAbilityEnabled,
 		resetBossCastAbilityPreferences,
+		openCustomReport,
 		openVideoFromDeepLink,
 	};
 });

@@ -1,24 +1,110 @@
 import log from 'electron-log/renderer';
-import { onBeforeUnmount, onMounted, watch, type ComputedRef, type Ref } from 'vue';
+import { onBeforeUnmount, onMounted, watch } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 import { buildPullNumberByFightID } from '@/reviewFights';
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
-import type { ReviewSeekSource } from '@/renderer/reviewSeekCoordinator';
+import type { ReviewSeekSource } from '@/renderer/reviewPlayback';
 import type {
 	ReviewPlayerHotkeyInput,
 	ReviewTimelineWindowAction,
 	ReviewTimelineWindowContext,
 } from '@/timelineWindow';
 
+function buildContext(reviewsStore: ReturnType<typeof useReviewsStore>, includeAllCachedPulls = false): ReviewTimelineWindowContext | null {
+	const session = reviewsStore.playback;
+	const reportCode = reviewsStore.selectedReportCode;
+	const fightID = reviewsStore.selectedFightID;
+	const reportDetails = reviewsStore.getReportDetails;
+	const fight = reviewsStore.getSelectedFight;
+	if (!reportCode || !fightID || !reportDetails || !fight) return null;
+	const pullNumber = buildPullNumberByFightID(reportDetails.fights).get(fight.id) || fight.id;
+
+	const context: ReviewTimelineWindowContext = {
+		reportCode,
+		fightID,
+		reportDetails,
+		dataSnapshot: reviewsStore.createTimelineWindowDataSnapshot(
+			reportCode,
+			includeAllCachedPulls ? undefined : [fightID],
+		),
+		phases: reviewsStore.phaseTransitions,
+		fightStartTime: reviewsStore.getFightStartTimeOffset,
+		fightDuration: reviewsStore.getFightDuration,
+		cursorPercent: session.fightCursor,
+		playing: session.playing,
+		hasRecording: Boolean(session.videoID),
+		viewMode: reviewsStore.timelineViewMode,
+		title: `${fight.name}, Pull #${pullNumber}`,
+	};
+
+	// Pinia wraps nested report data in Vue proxies. Build a plain snapshot before
+	// crossing the isolated renderer boundary.
+	return JSON.parse(JSON.stringify(context)) as ReviewTimelineWindowContext;
+}
+
+// Keep publishing while the user visits another tab. The child has no
+// player or recording selection of its own and receives only these updates.
+export function useReviewTimelinePublisher(reviewsStore: ReturnType<typeof useReviewsStore>) {
+	const session = reviewsStore.playback;
+
+	function sendContext(): void {
+		if (!reviewsStore.timelineWindowDetached) return;
+		const context = buildContext(reviewsStore);
+		if (!context) {
+			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'context-unavailable' });
+			return;
+		}
+		ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_SET, context);
+	}
+
+	watch(
+		[
+			() => reviewsStore.selectedReportCode,
+			() => reviewsStore.selectedFightID,
+			() => reviewsStore.getReportDetails,
+			() => reviewsStore.getFightEvents,
+			() => reviewsStore.getFightCooldownData,
+			() => reviewsStore.getFightBossCastData,
+			() => reviewsStore.isFightCooldownsLoading,
+			() => reviewsStore.getFightCooldownError,
+			() => reviewsStore.phaseTransitions,
+			() => Boolean(session.videoID),
+			() => reviewsStore.timelineViewMode,
+		],
+		sendContext,
+	);
+
+	watch(() => session.fightCursor, (cursorPercent) => {
+		if (reviewsStore.timelineWindowDetached) {
+			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CURSOR_SET, cursorPercent);
+		}
+	});
+
+	watch(() => session.playing, (playing) => {
+		if (reviewsStore.timelineWindowDetached) {
+			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_SET, playing);
+		}
+	});
+
+	onMounted(async () => {
+		const wasDetached = reviewsStore.timelineWindowDetached;
+		try {
+			const status = await ipc.invoke(IPC_EVENTS.TIMELINE_WINDOW_STATUS_GET) as { detached: boolean };
+			if (reviewsStore.timelineWindowDetached !== wasDetached) return;
+			reviewsStore.timelineWindowDetached = status.detached;
+			if (status.detached) sendContext();
+		} catch (error) {
+			log.error('Failed to load detached timeline status', error);
+		}
+	});
+}
+
 type ReviewTimelineWindowBridgeOptions = {
-	cursorPercent: ComputedRef<number>;
-	isPlaying: Ref<boolean>;
-	phases: ComputedRef<ReviewTimelineWindowContext['phases']>;
-	isPlayerReady: () => boolean;
 	seekFight: (timestampSeconds: number, source: ReviewSeekSource) => void;
 	seekPull: (fightID: number, timestampSeconds: number, source: ReviewSeekSource) => void;
-	togglePlayback: () => void;
+	setPlaying: (playing: boolean) => void;
+	stepFight: (seconds: number) => void;
 	handlePlayerHotkey: (input: ReviewPlayerHotkeyInput) => boolean;
 };
 
@@ -49,39 +135,13 @@ export function useReviewTimelineWindowBridge(options: ReviewTimelineWindowBridg
 		});
 	}
 
-	function buildContext(includeAllCachedPulls = false): ReviewTimelineWindowContext | null {
-		const reportCode = reviewsStore.selectedReportCode;
-		const fightID = reviewsStore.selectedFightID;
-		const reportDetails = reviewsStore.getReportDetails;
-		const fight = reviewsStore.getSelectedFight;
-		if (!reportCode || !fightID || !reportDetails || !fight) return null;
-		const pullNumber = buildPullNumberByFightID(reportDetails.fights).get(fight.id) || fight.id;
-
-		const context: ReviewTimelineWindowContext = {
-			reportCode,
-			fightID,
-			reportDetails,
-			dataSnapshot: reviewsStore.createTimelineWindowDataSnapshot(
-				reportCode,
-				includeAllCachedPulls ? undefined : [fightID],
-			),
-			phases: options.phases.value,
-			fightStartTime: reviewsStore.getFightStartTimeOffset,
-			fightDuration: reviewsStore.getFightDuration,
-			cursorPercent: options.cursorPercent.value,
-			playing: options.isPlaying.value,
-			viewMode: reviewsStore.timelineViewMode,
-			title: `${fight.name} · Pull #${pullNumber}`,
-		};
-
-		// Pinia wraps nested report data in Vue proxies. Build a plain snapshot before
-		// crossing the isolated renderer boundary.
-		return JSON.parse(JSON.stringify(context)) as ReviewTimelineWindowContext;
-	}
-
 	async function detachTimeline(): Promise<void> {
-		const context = buildContext(true);
+		const context = buildContext(reviewsStore, true);
 		if (!context) return;
+		// OPEN and updates share the same IPC sender. Start forwarding now so
+		// a seek or pause during window creation follows the initial snapshot.
+		const wasDetached = reviewsStore.timelineWindowDetached;
+		reviewsStore.timelineWindowDetached = true;
 		try {
 			const response = await ipc.invoke(
 				IPC_EVENTS.TIMELINE_WINDOW_OPEN,
@@ -90,111 +150,40 @@ export function useReviewTimelineWindowBridge(options: ReviewTimelineWindowBridg
 			if (!response?.success) {
 				throw new Error(response?.error || 'Timeline window could not be opened.');
 			}
-			const status = await ipc.invoke(
-				IPC_EVENTS.TIMELINE_WINDOW_STATUS_GET,
-			) as { detached?: boolean };
-			reviewsStore.timelineWindowDetached = status?.detached === true;
-			reviewsStore.timelineExpanded = true;
 		} catch (error) {
+			if (!wasDetached) reviewsStore.timelineWindowDetached = false;
 			log.error('Failed to detach review timeline', error);
 		}
 	}
 
-	function sendContext(): void {
-		if (!reviewsStore.timelineWindowDetached) return;
-		const context = buildContext();
-		if (!context) {
-			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'context-unavailable' });
-			return;
-		}
-		ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_SET, context);
-	}
-
-	function handleAction(action: ReviewTimelineWindowAction): boolean {
+	function handleAction(action: ReviewTimelineWindowAction): void {
 		switch (action.type) {
 			case 'seek':
-				if (!options.isPlayerReady()) return false;
-				options.seekFight(action.timestampSeconds, 'detached-timeline');
-				return true;
+				return options.seekFight(action.timestampSeconds, 'detached-timeline');
 			case 'seek-pull':
-				if (!options.isPlayerReady()) return false;
-				options.seekPull(action.fightID, action.timestampSeconds, 'detached-timeline');
-				return true;
+				return options.seekPull(action.fightID, action.timestampSeconds, 'detached-timeline');
 			case 'open-fight':
-				openWCLFight(action.fightID);
-				return true;
+				return openWCLFight(action.fightID);
 			case 'open-death':
-				openWCLDeath(action.deathID);
-				return true;
+				return openWCLDeath(action.deathID);
 			case 'open-pull-death':
-				openWCLPullDeath(action.fightID, action.deathID);
-				return true;
-			case 'toggle-playback':
-				if (!options.isPlayerReady()) return false;
-				options.togglePlayback();
-				return true;
+				return openWCLPullDeath(action.fightID, action.deathID);
+			case 'set-playing':
+				return options.setPlaying(action.playing);
+			case 'step':
+				return options.stepFight(action.seconds);
 			case 'player-hotkey':
-				// Keyboard input is transient. Consume it even if the player is not
-				// currently ready so it cannot unexpectedly replay after a later load.
 				options.handlePlayerHotkey(action.input);
-				return true;
+				return;
 			case 'view-mode':
 				reviewsStore.timelineViewMode = action.viewMode;
-				return true;
 		}
 	}
 
-	watch(
-		[
-			() => reviewsStore.selectedReportCode,
-			() => reviewsStore.selectedFightID,
-			() => reviewsStore.getReportDetails,
-			() => reviewsStore.getFightEvents,
-			() => reviewsStore.getFightCooldownData,
-			() => reviewsStore.getFightBossCastData,
-			() => reviewsStore.isFightCooldownsLoading,
-			() => reviewsStore.getFightCooldownError,
-			options.phases,
-			() => reviewsStore.timelineViewMode,
-		],
-		sendContext,
-	);
-
-	watch(options.cursorPercent, (cursorPercent) => {
-		if (reviewsStore.timelineWindowDetached) {
-			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CURSOR_SET, cursorPercent);
-		}
-	});
-
-	watch(options.isPlaying, (playing) => {
-		if (reviewsStore.timelineWindowDetached) {
-			ipc.send(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_SET, playing);
-		}
-	});
-
-	onMounted(async () => {
+	onMounted(() => {
 		unregisterActionHandler = reviewsStore.registerTimelineWindowActionHandler(handleAction);
-		try {
-			const status = await ipc.invoke(
-				IPC_EVENTS.TIMELINE_WINDOW_STATUS_GET,
-			) as { detached?: boolean };
-			const wasDetached = reviewsStore.timelineWindowDetached;
-			reviewsStore.timelineWindowDetached = status?.detached === true;
-			if (reviewsStore.timelineWindowDetached) {
-				sendContext();
-			} else if (wasDetached) {
-				reviewsStore.timelineExpanded = true;
-				void reviewsStore.reloadBossCastPreferences();
-			}
-		} catch (error) {
-			log.error('Failed to load detached timeline status', error);
-		}
 	});
-
-	onBeforeUnmount(() => {
-		unregisterActionHandler?.();
-		unregisterActionHandler = null;
-	});
+	onBeforeUnmount(() => unregisterActionHandler?.());
 
 	return {
 		detachTimeline,

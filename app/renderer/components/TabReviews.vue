@@ -6,10 +6,6 @@ import { useReviewPlayerHotkeys } from '@/renderer/composables/useReviewPlayerHo
 import { createReviewTimelinePlayback } from '@/renderer/composables/useReviewTimelinePlayback';
 import { useReviewTimelineWindowBridge } from '@/renderer/composables/useReviewTimelineWindowBridge';
 import { useReviewVideoActions } from '@/renderer/composables/useReviewVideoActions';
-import {
-	useReviewYoutubePlayer,
-	type ReviewYoutubePlayerState,
-} from '@/renderer/composables/useReviewYoutubePlayer';
 
 import TabContent from '@/renderer/components/TabContent.vue';
 import ReviewCooldownTimeline from '@/renderer/components/ReviewCooldownTimeline.vue';
@@ -19,9 +15,9 @@ import ReviewWclSelectors from '@/renderer/components/ReviewWclSelectors.vue';
 
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
 
-import { buildReviewPhaseMarkers } from '@/reviewPhaseTransitions';
-
 const reviewsStore = useReviewsStore();
+const session = reviewsStore.playback;
+const hasRecording = computed(() => Boolean(session.videoID));
 
 const playerIframe = useTemplateRef<HTMLIFrameElement | null>('playerIframe');
 const videoContainer = useTemplateRef<HTMLElement | null>('videoContainer');
@@ -33,68 +29,32 @@ type ReviewPlayerOverlayHandle = {
 };
 const playerOverlay = useTemplateRef<ReviewPlayerOverlayHandle | null>('playerOverlay');
 const {
-	currentTime: currentVideoTime,
-	dispatchLoad: dispatchYoutubePlayerLoad,
-	dispatchSeek: dispatchYoutubePlayerSeek,
-	isLoaded: playerLoaded,
-	isPlaying: isPlayerPlaying,
-	player,
-	reloadRevision: playerReloads,
-	seekRevision: youtubePlayerSeekRevision,
-	stateRevision: youtubePlayerStateRevision,
-} = useReviewYoutubePlayer({
-	iframe: playerIframe,
-	selectedVideoID: () => reviewsStore.getSelectedVideoId,
-	onBeforePlayerChange: () => handleYoutubePlayerBeforeChange(),
-	onPlaybackUnavailable: message => handleYoutubePlayerUnavailable(message),
-	onPlaybackError: message => handleYoutubePlayerError(message),
-	onTimeUpdate: seconds => handleYoutubePlayerTimeUpdate(seconds),
-	onReady: () => handleYoutubePlayerReady(),
-	onStateChange: state => handleYoutubePlayerStateChange(state),
-	onPlaybackRateChange: rate => updatePendingSyncMarkerSeekPlaybackRate(rate),
-	revealControls: () => revealPlayerControls(),
-	keepControlsVisible: () => keepPlayerControlsVisible(),
-});
-let clearQueuedHotkeySeek = () => undefined;
-const {
+	youtube,
 	cancelActiveSeek,
-	cancelPendingSynchronizedSeek,
 	captureReviewSyncMarker,
 	currentFightCursor,
 	dismissReviewSyncStatus,
-	dispatchPlayerSeek,
-	failSynchronizationSeek,
 	getStreamTimestamp,
 	isSyncPrototypeCapturing,
 	manualSyncOffsetSeconds,
-	rememberCurrentFightTime,
-	requestSelectedVideoPlayback,
-	requestVideoTimeSeek,
-	resetSynchronizationForPlayerChange,
+	playbackRequested,
 	seekToFightTimestamp,
 	seekToPullTimestamp,
 	setManualSyncOffset,
+	stepFight,
 	syncPrototypeStatus,
 	syncPrototypeStatusTone,
 	syncUnavailable,
-	updatePendingSyncMarkerSeekPlaybackRate,
-	updateSynchronizationPlayerState,
 } = useReviewPlaybackCoordinator({
 	reviewsStore,
-	player,
-	playerLoaded,
-	playerPlaying: isPlayerPlaying,
-	currentVideoTime,
-	playerStateRevision: youtubePlayerStateRevision,
-	playerSeekRevision: youtubePlayerSeekRevision,
+	iframe: playerIframe,
 	videoContainer,
-	dispatchYoutubePlayerSeek,
-	dispatchYoutubePlayerLoad,
-	clearQueuedSeek: () => clearQueuedHotkeySeek(),
+	clearQueuedSeek: () => clearQueuedSeek(),
 	resetPlayerOverlay: () => playerOverlay.value?.reset(),
-	keepControlsVisible: () => keepPlayerControlsVisible(),
-	revealControls: () => revealPlayerControls(),
+	keepControlsVisible: () => playerOverlay.value?.keepControlsVisible(),
+	revealControls: revealPlayerControls,
 });
+const { isLoaded: playerLoaded, isPlaying: isPlayerPlaying, loadFailed, reloadRevision: playerReloads, setPlaying } = youtube;
 
 const {
 	isFullscreen: isPlayerFullscreen,
@@ -103,7 +63,7 @@ const {
 } = useReviewPlayerFrame({
 	container: videoContainer,
 	playerLoaded,
-	hasSelectedVideo: () => Boolean(reviewsStore.getSelectedVideoId),
+	hasSelectedVideo: () => hasRecording.value,
 	closeHotkeyGuide: () => {
 		playerOverlay.value?.closePopovers();
 	},
@@ -111,74 +71,26 @@ const {
 });
 
 const {
-	clearQueuedSeek: clearQueuedHotkeySeekHandler,
+	clearQueuedSeek,
 	handlePlayerHotkey,
 	onPlayerDoubleClick,
-	onPlayerTimeUpdate: onHotkeySeekTimeUpdate,
 	queuedSeekDeltaLabel,
 	queuedSeekDeltaSeconds,
 	queuedSeekDirectionClass,
-	togglePlayPause,
 } = useReviewPlayerHotkeys({
-	player,
-	isPlaying: isPlayerPlaying,
-	hasSelectedVideo: () => Boolean(reviewsStore.getSelectedVideoId),
-	revealControls: () => revealPlayerControls(),
+	session,
+	youtube,
+	revealControls: revealPlayerControls,
 	closeHotkeyGuide: () => playerOverlay.value?.closePopovers() ?? false,
-	requestFullscreenToggle: () => requestFullscreenToggle(),
-	requestQueuedSeek: seconds => {
-		void requestVideoTimeSeek(seconds, 'hotkey', false);
-	},
-	dispatchFrameSeek: seconds => dispatchPlayerSeek(seconds),
+	requestFullscreenToggle,
 	cancelActiveSeek,
-	cancelSynchronizedSeek: reason => cancelPendingSynchronizedSeek(reason),
 });
-clearQueuedHotkeySeek = clearQueuedHotkeySeekHandler;
 
 function revealPlayerControls() {
 	playerOverlay.value?.revealControls();
 }
 
-function keepPlayerControlsVisible() {
-	playerOverlay.value?.keepControlsVisible();
-}
-
-function handleYoutubePlayerBeforeChange(): void {
-	clearQueuedHotkeySeek();
-	resetSynchronizationForPlayerChange();
-}
-
-function handleYoutubePlayerUnavailable(message: string): void {
-	clearQueuedHotkeySeek();
-	failSynchronizationSeek(message);
-}
-
-function handleYoutubePlayerError(message: string): void {
-	clearQueuedHotkeySeek();
-	failSynchronizationSeek(message, true);
-}
-
-function handleYoutubePlayerTimeUpdate(seconds: number): void {
-	onHotkeySeekTimeUpdate(seconds);
-	rememberCurrentFightTime();
-}
-
-function handleYoutubePlayerReady(): void {
-	requestSelectedVideoPlayback();
-	reviewsStore.flushPendingTimelineWindowActions();
-}
-
-function handleYoutubePlayerStateChange(state: ReviewYoutubePlayerState): void {
-	updateSynchronizationPlayerState(state);
-}
-
-const timelinePlayback = createReviewTimelinePlayback(currentFightCursor, isPlayerPlaying);
-
-const phaseTransitions = computed(() => buildReviewPhaseMarkers(
-	reviewsStore.getReportDetails?.phases,
-	reviewsStore.getSelectedFight,
-	reviewsStore.getFightDuration,
-));
+const timelinePlayback = createReviewTimelinePlayback(currentFightCursor, playbackRequested, hasRecording);
 
 const {
 	detachTimeline,
@@ -186,15 +98,10 @@ const {
 	openWCLFight,
 	openWCLPullDeath,
 } = useReviewTimelineWindowBridge({
-	cursorPercent: currentFightCursor,
-	isPlaying: isPlayerPlaying,
-	phases: phaseTransitions,
-	isPlayerReady: () => Boolean(player.value && playerLoaded.value),
-	seekFight: (timestampSeconds, source) => seekToFightTimestamp(timestampSeconds, source),
-	seekPull: (fightID, timestampSeconds, source) => {
-		seekToPullTimestamp(fightID, timestampSeconds, source);
-	},
-	togglePlayback: () => togglePlayPause(),
+	seekFight: seekToFightTimestamp,
+	seekPull: seekToPullTimestamp,
+	setPlaying,
+	stepFight,
 	handlePlayerHotkey,
 });
 
@@ -206,9 +113,7 @@ const {
 	openStreamInBrowser,
 } = useReviewVideoActions({
 	getStreamTimestamp,
-	currentVideoTime,
-	getSelectedVideo: () => reviewsStore.selectedVideoInfo,
-	getSelectedVideoID: () => reviewsStore.getSelectedVideoId,
+	getSelectedVideo: () => session.video,
 });
 
 </script>
@@ -227,7 +132,7 @@ const {
 						@pointermove="revealPlayerControls"
 						@dblclick="onPlayerDoubleClick"
 					>
-						<div :key="playerReloads" v-show="reviewsStore.selectedVideoInfo" class="youtube-player-frame w-full h-full relative">
+						<div :key="playerReloads" v-show="hasRecording && !loadFailed" class="youtube-player-frame w-full h-full relative">
 							<div
 								allow="autoplay; encrypted-media; fullscreen"
 								referrerpolicy="strict-origin-when-cross-origin"
@@ -235,9 +140,27 @@ const {
 								class="rounded-md w-full h-full z-50"
 							></div>
 						</div>
+						<button
+							v-if="loadFailed && (hasRecording || !reviewsStore.selectedFightID)"
+							type="button"
+							class="h-full w-full cursor-pointer px-4 text-sm font-medium text-slate-700 hover:underline"
+							@click="youtube.reload"
+							@dblclick.stop
+						>
+							{{ $t('reviews.player_load_failed') }}
+						</button>
+						<div
+							v-else-if="reviewsStore.selectedFightID && !hasRecording"
+							class="flex h-full items-center justify-center px-4 text-center text-sm font-medium text-slate-700"
+							role="status"
+						>
+							{{ reviewsStore.videoCatalogStatus === 'loading' ? $t('reviews.loading_recordings')
+								: reviewsStore.videoCatalogStatus === 'error' ? $t('reviews.recordings_load_failed')
+								: $t('reviews.no_pull_recording') }}
+						</div>
 						<ReviewPlayerOverlay
 							ref="playerOverlay"
-							:selected-video="Boolean(reviewsStore.selectedVideoInfo)"
+							:selected-video="hasRecording"
 							:playing="isPlayerPlaying"
 							:fullscreen="isPlayerFullscreen"
 							:queued-seek-delta-seconds="queuedSeekDeltaSeconds"
@@ -269,7 +192,7 @@ const {
 						@mouseleave="isCopyReviewLinkHovered = false"
 						@focus="isCopyReviewLinkHovered = true"
 						@blur="isCopyReviewLinkHovered = false"
-						:disabled="!reviewsStore.getSelectedVideoId"
+						:disabled="!hasRecording"
 					>
 						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="size-6">
 							<path d="M7.5 3.375c0-1.036.84-1.875 1.875-1.875h.375a3.75 3.75 0 0 1 3.75 3.75v1.875C13.5 8.161 14.34 9 15.375 9h1.875A3.75 3.75 0 0 1 21 12.75v3.375C21 17.16 20.16 18 19.125 18h-9.75A1.875 1.875 0 0 1 7.5 16.125V3.375Z" />
@@ -290,7 +213,7 @@ const {
 						:events="reviewsStore.getFightCooldownEvents"
 						:fight-events="reviewsStore.getFightEvents"
 						:groups="reviewsStore.getFightCooldownGroups"
-						:phases="phaseTransitions"
+						:phases="reviewsStore.phaseTransitions"
 						:fight-start-time="reviewsStore.getFightStartTimeOffset"
 						:fight-duration="reviewsStore.getFightDuration"
 						:playback="timelinePlayback"
@@ -301,7 +224,8 @@ const {
 						@open-death="openWCLDeath"
 						@seek-pull="seekToPullTimestamp"
 						@open-pull-death="openWCLPullDeath"
-						@toggle-playback="togglePlayPause"
+						@set-playing="setPlaying"
+						@step="stepFight"
 						@detach="detachTimeline"
 					/>
 				</div>

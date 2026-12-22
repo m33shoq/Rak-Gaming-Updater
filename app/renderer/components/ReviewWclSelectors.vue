@@ -204,19 +204,12 @@ async function selectCustomReport(): Promise<void> {
 
 	customReportError.value = '';
 	customReportLoading.value = true;
-	const loaded = await reviewsStore.requestReportDataForCode(location.reportCode);
+	const result = await reviewsStore.openCustomReport(location.reportCode, location.fightID);
 	customReportLoading.value = false;
-	if (!loaded) {
+	if (result === 'failed') {
 		customReportError.value = t('reviews.custom_report_load_failed');
 		return;
 	}
-	reviewsStore.pinReportForSession(location.reportCode);
-	reviewsStore.selectedReportCode = location.reportCode;
-
-	if (
-		location.fightID
-		&& reviewsStore.getReportDetails?.fights.some(fight => fight.id === location.fightID)
-	) reviewsStore.selectedFightID = location.fightID;
 	closeCustomReportDialog();
 }
 

@@ -3,6 +3,7 @@ import { inject, type InjectionKey, type Ref } from 'vue';
 export type ReviewTimelinePlayback = {
 	cursorPercent: Readonly<Ref<number>>;
 	playing: Readonly<Ref<boolean>>;
+	hasRecording: Readonly<Ref<boolean>>;
 };
 
 export type ReviewTimelineCursorMapping = {
@@ -17,10 +18,11 @@ export const reviewTimelinePlaybackKey: InjectionKey<ReviewTimelinePlayback> = S
 export function createReviewTimelinePlayback(
 	cursorPercent: Readonly<Ref<number>>,
 	playing: Readonly<Ref<boolean>>,
+	hasRecording: Readonly<Ref<boolean>>,
 ): ReviewTimelinePlayback {
-	// Keep this container non-reactive. Consumers subscribe to the two refs directly,
+	// Keep this container non-reactive. Consumers subscribe to the refs directly,
 	// so a playback tick never changes a prop on the large timeline components.
-	return Object.freeze({ cursorPercent, playing });
+	return Object.freeze({ cursorPercent, playing, hasRecording });
 }
 
 export function useReviewTimelinePlayback(): ReviewTimelinePlayback {

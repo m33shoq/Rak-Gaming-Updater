@@ -88,12 +88,12 @@ function deleteVideo(videoId: string): void {
 			>
 				<button
 					class="min-h-8 m-0.5 rounded-md flex-1 cursor-pointer disabled:cursor-auto"
-					:disabled="video.id === reviewsStore.getSelectedVideoId"
+					:disabled="video.id === reviewsStore.playback.videoID"
 					:class="{
-						'border-1 border-sky-500 bg-sky-50 shadow-sm dark:border-secondary dark:bg-dark1 dark:shadow-none': video.id === reviewsStore.getSelectedVideoId,
-						'dark:bg-dark4 dark:hover:bg-dark3 bg-light4 hover:bg-light3': video.id !== reviewsStore.getSelectedVideoId,
+						'border-1 border-sky-500 bg-sky-50 shadow-sm dark:border-secondary dark:bg-dark1 dark:shadow-none': video.id === reviewsStore.playback.videoID,
+						'dark:bg-dark4 dark:hover:bg-dark3 bg-light4 hover:bg-light3': video.id !== reviewsStore.playback.videoID,
 					}"
-					@click="reviewsStore.setSelectedVideoInfo(video)"
+					@click="reviewsStore.selectVideo(video)"
 				>
 					<div class="text-bold max-w-fit min-h-fit break-keep text-left px-2">
 						{{ video.author }} - {{ new Date(video.startTime).toLocaleString() }}

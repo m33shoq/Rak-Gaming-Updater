@@ -1,13 +1,11 @@
 import log from 'electron-log/renderer';
-import { computed, onBeforeUnmount, ref, type Ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 
 type ReviewVideoActionsOptions = {
 	getStreamTimestamp: (video: YouTubeVideo) => number | undefined;
-	currentVideoTime: Readonly<Ref<number>>;
 	getSelectedVideo: () => YouTubeVideo | null | undefined;
-	getSelectedVideoID: () => string | null | undefined;
 };
 
 export function useReviewVideoActions(options: ReviewVideoActionsOptions) {
@@ -17,7 +15,7 @@ export function useReviewVideoActions(options: ReviewVideoActionsOptions) {
 
 	const copyReviewLinkTooltip = computed(() => {
 		if (copyReviewLinkStatus.value) return copyReviewLinkStatus.value;
-		if (isCopyReviewLinkHovered.value && options.getSelectedVideoID()) {
+		if (isCopyReviewLinkHovered.value && options.getSelectedVideo()) {
 			return 'Copy review link with timestamp';
 		}
 		return '';
@@ -34,14 +32,14 @@ export function useReviewVideoActions(options: ReviewVideoActionsOptions) {
 	async function copyReviewLink(event?: MouseEvent): Promise<void> {
 		(event?.currentTarget as HTMLButtonElement | null)?.blur();
 
-		const videoId = options.getSelectedVideoID();
-		if (!videoId) {
+		const video = options.getSelectedVideo();
+		if (!video) {
 			copyReviewLinkStatus.value = 'No video selected';
 			return;
 		}
 
-		const timestampSeconds = Math.max(0, Math.floor(options.currentVideoTime.value || 0));
-		const reviewUrl = `https://rak-gaming-updater.org/api/updater/open/reviews?videoId=${encodeURIComponent(videoId)}&t=${timestampSeconds}`;
+		const timestampSeconds = Math.max(0, Math.floor(options.getStreamTimestamp(video) ?? 0));
+		const reviewUrl = `https://rak-gaming-updater.org/api/updater/open/reviews?videoId=${encodeURIComponent(video.id)}&t=${timestampSeconds}`;
 
 		try {
 			await navigator.clipboard.writeText(reviewUrl);

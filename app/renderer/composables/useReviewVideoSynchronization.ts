@@ -1,5 +1,5 @@
 import log from 'electron-log/renderer';
-import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 import type { ReviewSyncMarkerCapture } from '@/reviewSyncMarker';
@@ -7,20 +7,15 @@ import {
 	createReviewSyncAnchor,
 	evaluateReviewSyncReanchor,
 	getActiveReviewSyncAnchor,
-	getReviewLogTimestampForVideoTime,
 	getReviewMarkerTimestampForLogTimestamp,
-	getReviewVideoTimeForLogTimestamp,
+	YOUTUBE_DELAY_OFFSET_SECONDS,
 	type ReviewSyncMarkerAnchor,
 	type ReviewSyncReanchorCandidate,
 } from '@/reviewSynchronization';
 import { decodeReviewSyncMarkerImage } from '@/renderer/reviewSyncMarkerDecoder';
-import type { ReviewSeekCoordinator } from '@/renderer/reviewSeekCoordinator';
-import type YTPlayer from '@/renderer/yt-player';
-import type { ReviewYoutubePlayerState } from '@/renderer/composables/useReviewYoutubePlayer';
+import type { ReviewPlaybackSession } from '@/renderer/composables/useReviewPlaybackSession';
+import type { ReviewYoutubePlayerState, useReviewYoutubePlayer } from '@/renderer/composables/useReviewYoutubePlayer';
 
-const YOUTUBE_DELAY_OFFSET_SECONDS = 5;
-const MANUAL_OFFSET_STORE_KEY = 'reviewVideoManualSyncOffsets';
-const MAX_MANUAL_OFFSET_SECONDS = 300;
 const AUTO_READ_INTERVAL_MS = 10_000;
 const REANCHOR_THRESHOLD_MS = 250;
 const AUTO_FAILURE_LOG_INTERVAL_MS = 5 * 60_000;
@@ -33,7 +28,6 @@ const SEEK_FIRST_READ_DELAY_MS = 150;
 const SEEK_OBSERVATION_INTERVAL_MS = 250;
 const SEEK_OBSERVATION_MIN_SEPARATION_MS = 175;
 const SEEK_OBSERVATION_TOLERANCE_MS = 175;
-const SEEK_API_TIME_MAX_DISTANCE_SECONDS = 60;
 const SEEK_LANDING_EARLY_TOLERANCE_MS = 250;
 const SEEK_LANDING_LATE_TOLERANCE_MS = 350;
 const SEEK_VERIFICATION_ORIGIN_TOLERANCE_MS = 1_000;
@@ -55,56 +49,27 @@ type SyncMarkerSeekObservation = {
 };
 
 type PendingSyncMarkerSeek = {
-	id: number;
 	videoId: string;
 	targetMarkerTimestampMs: number;
 	startedAt: number;
-	seekIssuedAt: number;
 	requestedVideoTimeSeconds: number;
 	phase: 'initial' | 'verification';
 	correctionAttempts: number;
-	observations: SyncMarkerSeekObservation[];
-	playedSinceSeekMs: number;
-	playingSince: number | null;
-	playbackRateAtStart: number;
+	pausedFrame?: { seconds: number; markerMs?: number };
+	previousObservation?: SyncMarkerSeekObservation;
+	playedAtStart: number;
+	lastFrame?: { seconds: number; playedMs: number };
 	observationAttempts: number;
 	readFailures: number;
-	seekRequestID: number;
 };
 
 type ReviewVideoSynchronizationOptions = {
-	player: Ref<YTPlayer | null>;
-	playerLoaded: Readonly<Ref<boolean>>;
-	playerPlaying: Readonly<Ref<boolean>>;
-	syncUnavailable: Readonly<Ref<boolean>>;
-	playerStateRevision: Readonly<Ref<number>>;
-	playerSeekRevision: Readonly<Ref<number>>;
+	session: ReviewPlaybackSession;
+	youtube: ReturnType<typeof useReviewYoutubePlayer>;
 	videoContainer: Readonly<Ref<HTMLElement | null>>;
-	getSelectedVideo: () => YouTubeVideo | null | undefined;
-	getSelectedVideoID: () => string | null | undefined;
-	seekCoordinator: ReviewSeekCoordinator;
-	clampSeekTarget: (seconds: number) => number;
-	dispatchPlayerSeek: (seconds: number) => void;
 	keepControlsVisible: () => void;
 	revealControls: () => void;
 };
-
-type StoredManualOffsets = Record<string, number>;
-
-function normalizeManualOffset(value: number): number {
-	if (!Number.isFinite(value)) return 0;
-	const clamped = Math.max(-MAX_MANUAL_OFFSET_SECONDS, Math.min(value, MAX_MANUAL_OFFSET_SECONDS));
-	const rounded = Math.round(clamped * 1000) / 1000;
-	return Object.is(rounded, -0) ? 0 : rounded;
-}
-
-function parseStoredManualOffsets(value: unknown): StoredManualOffsets {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-	return Object.fromEntries(Object.entries(value)
-		.filter(([videoID, offset]) => videoID.length > 0 && Number.isFinite(offset))
-		.map(([videoID, offset]) => [videoID, normalizeManualOffset(Number(offset))])
-		.filter(([, offset]) => offset !== 0));
-}
 
 function formatVideoTime(seconds: number): string {
 	const safeSeconds = Math.max(0, seconds);
@@ -122,8 +87,7 @@ function formatSignedSeconds(seconds: number): string {
 }
 
 export function useReviewVideoSynchronization(options: ReviewVideoSynchronizationOptions) {
-	const anchor = ref<ReviewSyncMarkerAnchor | null>(null);
-	const manualOffsets = ref<StoredManualOffsets>({});
+	const { session, youtube } = options;
 	const status = ref('');
 	const statusTone = ref<'success' | 'error' | 'info'>('info');
 	const isCapturing = ref(false);
@@ -132,86 +96,15 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 	let lastAutoFailureLogTime = 0;
 	let lastCaptureStartedAt = 0;
 	let pendingReanchor: ReviewSyncReanchorCandidate | null = null;
-	let nextSeekID = 0;
 	let pendingSeek: PendingSyncMarkerSeek | null = null;
-	let manualOffsetEditRevision = 0;
-	const manuallyEditedVideoIDs = new Set<string>();
 
 	function showStatus(message: string, tone: 'success' | 'error' | 'info'): void {
 		statusTone.value = tone;
 		status.value = message;
 	}
 
-	function getManualOffsetForVideo(videoID: string | null | undefined): number {
-		return videoID ? manualOffsets.value[videoID] || 0 : 0;
-	}
-
-	const manualOffsetSeconds = computed(() => (
-		getManualOffsetForVideo(options.getSelectedVideoID())
-	));
-
-	async function loadManualOffsets(): Promise<void> {
-		const editRevision = manualOffsetEditRevision;
-		try {
-			const storedOffsets = parseStoredManualOffsets(await store.get(MANUAL_OFFSET_STORE_KEY));
-			if (editRevision === manualOffsetEditRevision) {
-				manualOffsets.value = storedOffsets;
-				return;
-			}
-
-			const mergedOffsets = { ...storedOffsets };
-			for (const videoID of manuallyEditedVideoIDs) {
-				const editedOffset = manualOffsets.value[videoID];
-				if (editedOffset == null) delete mergedOffsets[videoID];
-				else mergedOffsets[videoID] = editedOffset;
-			}
-			manualOffsets.value = mergedOffsets;
-			await store.set(MANUAL_OFFSET_STORE_KEY, { ...manualOffsets.value });
-		} catch (error) {
-			log.error('Failed to load manual review stream offsets', error);
-		}
-	}
-
-	function setManualOffsetSeconds(value: number, videoID = options.getSelectedVideoID()): number {
-		if (!videoID) return 0;
-		const normalized = normalizeManualOffset(value);
-		const updated = { ...manualOffsets.value };
-		if (normalized === 0) delete updated[videoID];
-		else updated[videoID] = normalized;
-		manualOffsetEditRevision++;
-		manuallyEditedVideoIDs.add(videoID);
-		manualOffsets.value = updated;
-		store.set(MANUAL_OFFSET_STORE_KEY, updated).catch((error: unknown) => {
-			log.error('Failed to persist manual review stream offset', error);
-		});
-		return normalized;
-	}
-
-	function getActiveAnchor(videoID = options.getSelectedVideoID()): ReviewSyncMarkerAnchor | null {
-		return getActiveReviewSyncAnchor(anchor.value, videoID);
-	}
-
-	function getVideoTimeForAbsoluteLogTimestamp(
-		timestampMs: number,
-		video = options.getSelectedVideo(),
-	): number {
-		return getReviewVideoTimeForLogTimestamp(
-			getActiveAnchor(video?.id),
-			video?.startTime || 0,
-			timestampMs,
-			YOUTUBE_DELAY_OFFSET_SECONDS,
-			getManualOffsetForVideo(video?.id),
-		);
-	}
-
-	function getAbsoluteLogTimestampForVideoTime(videoTimeSeconds: number): number {
-		return getReviewLogTimestampForVideoTime(
-			getActiveAnchor(),
-			options.getSelectedVideo()?.startTime || 0,
-			videoTimeSeconds,
-			YOUTUBE_DELAY_OFFSET_SECONDS,
-			manualOffsetSeconds.value,
-		);
+	function getActiveAnchor(): ReviewSyncMarkerAnchor | null {
+		return getActiveReviewSyncAnchor(session.anchor, session.videoID);
 	}
 
 	function clearScheduledRead(): void {
@@ -220,16 +113,25 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		scheduledReadTimeout = null;
 	}
 
-	function cancelPendingSeek(reason: string): void {
-		const pending = pendingSeek;
+	function cancelPendingSeek(): void {
 		pendingSeek = null;
-		if (pending) options.seekCoordinator.finish(pending.seekRequestID, 'unverified', reason);
+		if (isCapturing.value) status.value = '';
+	}
+
+	// Either the picture or the API clock can still show the old paused
+	// frame after a jump. Only a measured offset can identify its marker.
+	function pausedFrame() {
+		const player = youtube.player.value;
+		if (!youtube.isSelectedVideoLoaded() || player.getState() !== 'paused') return;
+		const seconds = player.getCurrentTime();
+		const anchor = getActiveAnchor();
+		const markerMs = anchor ? anchor.timestampMs + (seconds - anchor.videoTimeSeconds) * 1000 : undefined;
+		return { seconds, markerMs };
 	}
 
 	function queueSeek(
 		targetMarkerTimestampMs: number,
 		requestedVideoTimeSeconds: number,
-		seekRequestID: number,
 		videoId: string,
 	): void {
 		pendingSeek = null;
@@ -239,90 +141,55 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			|| !Number.isFinite(requestedVideoTimeSeconds)
 		) return;
 
+		status.value = '';
 		const now = Date.now();
 		pendingSeek = {
-			id: ++nextSeekID,
 			videoId,
 			targetMarkerTimestampMs: getReviewMarkerTimestampForLogTimestamp(
 				targetMarkerTimestampMs,
-				getManualOffsetForVideo(videoId),
+				session.manualOffsetSeconds,
 			),
 			startedAt: now,
-			seekIssuedAt: now,
 			requestedVideoTimeSeconds,
 			phase: 'initial',
 			correctionAttempts: 0,
-			observations: [],
-			playedSinceSeekMs: 0,
-			playingSince: options.playerPlaying.value
-				&& options.player.value?.getVideoId() === videoId ? now : null,
-			playbackRateAtStart: options.player.value?.getPlaybackRate() || 1,
+			pausedFrame: pausedFrame(),
+			playedAtStart: youtube.playedMs(),
 			observationAttempts: 0,
 			readFailures: 0,
-			seekRequestID,
 		};
 	}
 
 	function getPendingSeek(): PendingSyncMarkerSeek | null {
 		const pending = pendingSeek;
 		if (!pending) return null;
-		const expired = Date.now() - pending.startedAt > SEEK_CORRECTION_MAX_AGE_MS;
 		if (
-			pending.videoId !== options.getSelectedVideoID()
-			|| !options.seekCoordinator.isCurrent(pending.seekRequestID)
-			|| expired
+			pending.videoId !== session.videoID
+			|| Date.now() - pending.startedAt > SEEK_CORRECTION_MAX_AGE_MS
 		) {
 			pendingSeek = null;
-			if (expired) {
-				options.seekCoordinator.finish(
-					pending.seekRequestID,
-					'unverified',
-					'Sync marker verification timed out',
-				);
-			}
 			return null;
 		}
 		return pending;
 	}
 
-	function markPendingSeekPlaying(): void {
+	// After the session has accepted a frame, a jump outside normal playback
+	// belongs to YouTube's own controls. Never undo it with a marker correction.
+	function onPosition(seconds: number): void {
+		if (!pendingSeek) return;
 		const pending = getPendingSeek();
-		if (
-			!pending
-			|| pending.playingSince !== null
-			|| options.player.value?.getVideoId() !== pending.videoId
-		) return;
-		pending.playingSince = Date.now();
-		pending.playbackRateAtStart = options.player.value?.getPlaybackRate() || 1;
-	}
-
-	function markPendingSeekStopped(): void {
-		const pending = getPendingSeek();
-		if (!pending || pending.playingSince === null) return;
-		pending.playedSinceSeekMs += (
-			Date.now() - pending.playingSince
-		) * pending.playbackRateAtStart;
-		pending.playingSince = null;
-	}
-
-	function updatePlaybackRate(rate: number): void {
-		const pending = getPendingSeek();
-		if (!pending || !Number.isFinite(rate) || rate <= 0) return;
-		const wasPlaying = pending.playingSince !== null;
-		if (wasPlaying) markPendingSeekStopped();
-		pending.playbackRateAtStart = rate;
-		if (wasPlaying) pending.playingSince = Date.now();
-	}
-
-	function getPendingSeekPlaybackMs(
-		pending: PendingSyncMarkerSeek,
-		observedAt: number,
-	): number {
-		if (pending.playingSince === null) return pending.playedSinceSeekMs;
-		return pending.playedSinceSeekMs + Math.max(
-			0,
-			observedAt - pending.playingSince,
-		) * pending.playbackRateAtStart;
+		if (!pending) return;
+		const playedMs = youtube.playedMs();
+		const previous = pending.lastFrame;
+		if (previous) {
+			const deltaMs = (seconds - previous.seconds) * 1000;
+			if (deltaMs < -SEEK_LANDING_EARLY_TOLERANCE_MS
+				|| deltaMs > playedMs - previous.playedMs + SEEK_LANDING_LATE_TOLERANCE_MS) {
+				cancelPendingSeek();
+				return;
+			}
+		}
+		pending.lastFrame = { seconds, playedMs };
 	}
 
 	function scheduleAutomaticRead(delayMilliseconds?: number): void {
@@ -358,28 +225,37 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		return decision.apply;
 	}
 
-	function isSeekLandingPlausible(
+	function isStaleFrame(
 		pending: PendingSyncMarkerSeek,
-		videoTimeSeconds: number,
-		observedAt: number,
+		frame: SyncMarkerSeekObservation,
+		playedMs: number,
 	): boolean {
-		const elapsedSeconds = Math.max(0, (observedAt - pending.seekIssuedAt) / 1000);
-		const earliestPlausibleTime = pending.requestedVideoTimeSeconds
-			- SEEK_API_TIME_MAX_DISTANCE_SECONDS;
-		// YouTube can play at up to 2x while we wait for the rendered frame.
-		const latestPlausibleTime = pending.requestedVideoTimeSeconds
-			+ elapsedSeconds * 2
-			+ SEEK_API_TIME_MAX_DISTANCE_SECONDS;
-		return videoTimeSeconds >= earliestPlausibleTime
-			&& videoTimeSeconds <= latestPlausibleTime;
+		const elapsed = playedMs - pending.playedAtStart;
+		const deltaMs = (frame.videoTimeSeconds - pending.requestedVideoTimeSeconds) * 1000;
+		if (deltaMs < -SEEK_CORRECTION_MAX_MS || deltaMs > elapsed + SEEK_CORRECTION_MAX_MS) return true;
+
+		const paused = pending.pausedFrame;
+		if (paused && frame.videoTimeSeconds === paused.seconds && pending.requestedVideoTimeSeconds !== paused.seconds) return true;
+		if (paused?.markerMs != null) {
+			// A short scrub can put both pictures inside the correction tolerance.
+			const previousDistance = Math.abs(frame.markerTimestampMs - paused.markerMs);
+			const targetDistance = Math.abs(frame.markerTimestampMs - pending.targetMarkerTimestampMs);
+			if (previousDistance <= SEEK_OBSERVATION_TOLERANCE_MS && previousDistance < targetDistance) return true;
+		}
+
+		// A correction already has a confirmed origin. An incompatible pair
+		// of API time and pixels cannot establish a second correction.
+		const originMs = pending.targetMarkerTimestampMs - pending.requestedVideoTimeSeconds * 1000;
+		return pending.phase === 'verification'
+			&& Math.abs(frame.timelineOriginMs - originMs) > SEEK_VERIFICATION_ORIGIN_TOLERANCE_MS;
 	}
 
 	function isSeekTargetReached(
 		pending: PendingSyncMarkerSeek,
 		markerTimestampMs: number,
-		observedAt: number,
+		playedMs: number,
 	): boolean {
-		const playbackSinceSeekMs = getPendingSeekPlaybackMs(pending, observedAt);
+		const playbackSinceSeekMs = playedMs - pending.playedAtStart;
 		const landingErrorMs = markerTimestampMs - pending.targetMarkerTimestampMs;
 		return landingErrorMs >= -SEEK_LANDING_EARLY_TOLERANCE_MS
 			&& landingErrorMs <= playbackSinceSeekMs + SEEK_LANDING_LATE_TOLERANCE_MS;
@@ -390,7 +266,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		videoTimeSeconds: number,
 		timelineOriginMs: number,
 	): void {
-		anchor.value = createReviewSyncAnchor(videoId, videoTimeSeconds, timelineOriginMs);
+		session.anchor = createReviewSyncAnchor(videoId, videoTimeSeconds, timelineOriginMs);
 		pendingReanchor = null;
 	}
 
@@ -398,6 +274,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		markerTimestampMs: number,
 		videoTimeSeconds: number,
 		observedAt: number,
+		playedMs: number,
 		showFeedback: boolean,
 	): boolean {
 		const pending = getPendingSeek();
@@ -406,11 +283,6 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		pending.readFailures = 0;
 		if (pending.observationAttempts > SEEK_MAX_OBSERVATION_ATTEMPTS) {
 			pendingSeek = null;
-			options.seekCoordinator.finish(
-				pending.seekRequestID,
-				'unverified',
-				'Rendered video frame did not stabilize',
-			);
 			if (showFeedback) showStatus('Seek sync stopped · rendered frame did not stabilize', 'error');
 			log.warn('Could not obtain coherent RG sync marker frames after YouTube seek', {
 				videoId: pending.videoId,
@@ -420,43 +292,26 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			return true;
 		}
 
-		if (!isSeekLandingPlausible(pending, videoTimeSeconds, observedAt)) {
-			log.debug('Ignored RG sync marker from a frame outside the active seek landing', {
-				videoId: pending.videoId,
-				phase: pending.phase,
-				requestedVideoTimeSeconds: pending.requestedVideoTimeSeconds,
-				videoTimeSeconds,
-			});
-			scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
-			return true;
-		}
-
 		const observation: SyncMarkerSeekObservation = {
 			markerTimestampMs,
 			videoTimeSeconds,
 			timelineOriginMs: markerTimestampMs - videoTimeSeconds * 1000,
 			observedAt,
 		};
-		const expectedTimelineOriginMs = pending.targetMarkerTimestampMs
-			- pending.requestedVideoTimeSeconds * 1000;
-		if (
-			pending.phase === 'verification'
-			&& Math.abs(observation.timelineOriginMs - expectedTimelineOriginMs)
-				> SEEK_VERIFICATION_ORIGIN_TOLERANCE_MS
-		) {
-			// The iframe API may expose the corrected time before Chromium replaces
-			// the pre-correction frame. Never feed that mixed observation back into
-			// another correction.
-			log.debug('Ignored stale RG sync marker frame while verifying corrected seek', {
+		if (isStaleFrame(pending, observation, playedMs)) {
+			pending.previousObservation = undefined;
+			log.debug('Ignored stale RG sync marker frame after seek', {
 				videoId: pending.videoId,
-				originDifferenceMs: observation.timelineOriginMs - expectedTimelineOriginMs,
+				phase: pending.phase,
+				videoTimeSeconds,
+				markerTimestampMs,
 			});
 			scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
 			return true;
 		}
-		const previousObservation = pending.observations.at(-1);
+		const { previousObservation } = pending;
 		if (!previousObservation) {
-			pending.observations.push(observation);
+			pending.previousObservation = observation;
 			scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
 			return true;
 		}
@@ -476,7 +331,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		if (Math.abs(progressionDifferenceMs) > SEEK_OBSERVATION_TOLERANCE_MS) {
 			// A seek may update the iframe API before Chromium paints the new video
 			// frame. Start the pair again from the newest observation in that case.
-			pending.observations = [observation];
+			pending.previousObservation = observation;
 			log.debug('Waiting for two coherent RG sync marker frames after seek', {
 				videoId: pending.videoId,
 				phase: pending.phase,
@@ -489,19 +344,16 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		const confirmedTimelineOriginMs = (
 			previousObservation.timelineOriginMs + observation.timelineOriginMs
 		) / 2;
+		const expectedTimelineOriginMs = pending.targetMarkerTimestampMs
+			- pending.requestedVideoTimeSeconds * 1000;
 		const mappingErrorMs = confirmedTimelineOriginMs - expectedTimelineOriginMs;
 		const targetReached = isSeekTargetReached(
 			pending,
 			observation.markerTimestampMs,
-			observation.observedAt,
+			playedMs,
 		);
 		if (Math.abs(mappingErrorMs) > SEEK_CORRECTION_MAX_MS) {
 			pendingSeek = null;
-			options.seekCoordinator.finish(
-				pending.seekRequestID,
-				'unverified',
-				'RG sync marker implied an implausible mapping change',
-			);
 			if (showFeedback) {
 				showStatus(
 					`Seek sync stopped · implausible ${formatSignedSeconds(mappingErrorMs / 1000)} mapping change`,
@@ -523,7 +375,6 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 
 		if (Math.abs(mappingErrorMs) <= SEEK_CORRECTION_TOLERANCE_MS && targetReached) {
 			pendingSeek = null;
-			options.seekCoordinator.finish(pending.seekRequestID, 'completed');
 			if (showFeedback) {
 				showStatus(`Seek synchronized · ${formatSignedSeconds(mappingErrorMs / 1000)} residual`, 'success');
 			}
@@ -543,11 +394,6 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			|| pending.correctionAttempts >= SEEK_CORRECTION_MAX_ATTEMPTS
 		) {
 			pendingSeek = null;
-			options.seekCoordinator.finish(
-				pending.seekRequestID,
-				'unverified',
-				'RG sync marker correction did not converge',
-			);
 			if (showFeedback) {
 				showStatus(`Seek sync stopped · ${formatSignedSeconds(mappingErrorMs / 1000)} residual`, 'error');
 			}
@@ -561,20 +407,19 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			return true;
 		}
 
-		const correctedVideoTimeSeconds = options.clampSeekTarget(
+		const correctedVideoTimeSeconds = youtube.clampSeconds(
 			(pending.targetMarkerTimestampMs - confirmedTimelineOriginMs) / 1000,
 		);
 		const correctionDeltaMs = (
 			correctedVideoTimeSeconds - observation.videoTimeSeconds
 		) * 1000;
 		pending.phase = 'verification';
+		pending.pausedFrame = pausedFrame();
 		pending.correctionAttempts++;
 		pending.requestedVideoTimeSeconds = correctedVideoTimeSeconds;
-		pending.seekIssuedAt = Date.now();
-		pending.observations = [];
-		pending.playedSinceSeekMs = 0;
-		pending.playingSince = options.playerPlaying.value ? pending.seekIssuedAt : null;
-		pending.playbackRateAtStart = options.player.value?.getPlaybackRate() || 1;
+		pending.previousObservation = undefined;
+		pending.playedAtStart = youtube.playedMs();
+		pending.lastFrame = undefined;
 		pending.observationAttempts = 0;
 		pending.readFailures = 0;
 		if (showFeedback) {
@@ -587,12 +432,12 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			toVideoTimeSeconds: correctedVideoTimeSeconds,
 			attempt: pending.correctionAttempts,
 		});
-		options.dispatchPlayerSeek(correctedVideoTimeSeconds);
+		youtube.dispatchSeek(correctedVideoTimeSeconds);
 		return true;
 	}
 
 	async function capture(trigger: ReviewSyncCaptureTrigger = 'manual'): Promise<void> {
-		if (options.syncUnavailable.value) return;
+		if (session.syncUnavailable) return;
 		const automatic = trigger !== 'manual';
 		if (isCapturing.value) {
 			if (trigger === 'player-state') scheduleAutomaticRead(250);
@@ -601,7 +446,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		const millisecondsSinceLastCapture = Date.now() - lastCaptureStartedAt;
 		if (
 			automatic
-			&& ((trigger === 'periodic' && !options.playerPlaying.value)
+			&& ((trigger === 'periodic' && !youtube.isPlaying.value)
 				|| document.visibilityState !== 'visible')
 		) return;
 		if (automatic && !getPendingSeek() && millisecondsSinceLastCapture < MIN_AUTO_READ_GAP_MS) {
@@ -610,15 +455,15 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			}
 			return;
 		}
-		const selectedVideo = options.getSelectedVideo();
+		const selectedVideo = session.video;
 		const container = options.videoContainer.value;
-		if (!selectedVideo || !options.player.value || !options.playerLoaded.value || !container) {
+		if (!selectedVideo || !youtube.player.value || !youtube.isLoaded.value || !container) {
 			if (!automatic) {
 				showStatus('Load a YouTube video before reading its sync marker', 'error');
 			}
 			return;
 		}
-		if (options.player.value.getVideoId() !== selectedVideo.id) {
+		if (!youtube.isSelectedVideoLoaded()) {
 			if (getPendingSeek()) {
 				scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
 			} else if (!automatic) {
@@ -626,8 +471,9 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			}
 			return;
 		}
-		const state = options.player.value.getState();
-		if (state === 'unstarted' || state === 'buffering' || state === 'cued') {
+		const player = youtube.player.value;
+		const state = player.getState();
+		if (state === 'unstarted' || state === 'buffering' || player.isCued()) {
 			// A cued video can stay on the thumbnail indefinitely. Playback schedules a fresh read.
 			if (state !== 'cued' && getPendingSeek()) {
 				scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
@@ -637,20 +483,31 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			return;
 		}
 
+		// A paused frame can move without a YouTube event. Feed the same
+		// observation path used by the playback clock before trying to correct it.
+		const videoTimeBeforeCapture = player.getCurrentTime();
+		youtube.observe(videoTimeBeforeCapture);
 		clearScheduledRead();
 		isCapturing.value = true;
 		lastCaptureStartedAt = Date.now();
-		const playerStateRevisionAtCaptureStart = options.playerStateRevision.value;
-		const playerSeekRevisionAtCaptureStart = options.playerSeekRevision.value;
-		const syncMarkerSeekIDAtCaptureStart = getPendingSeek()?.id ?? null;
+		// Use the same identity check after each async step. A superseded read
+		// cannot update the anchor or spend a newer jump's retry budget.
+		const stateRevision = youtube.stateRevision.value;
+		const seekRevision = youtube.seekRevision.value;
+		const activeSeek = getPendingSeek();
+		const isCurrent = () => youtube.player.value === player
+			&& youtube.stateRevision.value === stateRevision
+			&& youtube.seekRevision.value === seekRevision
+			&& session.videoID === selectedVideo.id && youtube.isSelectedVideoLoaded()
+			&& !session.syncUnavailable && getPendingSeek() === activeSeek;
+		const readingStatus = 'Reading RG sync marker...';
 		if (!automatic) {
-			showStatus('Reading RG sync marker...', 'info');
+			showStatus(readingStatus, 'info');
 			options.keepControlsVisible();
 		}
 
 		try {
 			const bounds = container.getBoundingClientRect();
-			const videoTimeBeforeCapture = options.player.value.getCurrentTime();
 			const videoTimeBeforeCapturedAt = Date.now();
 			const markerCapture = await ipc.invoke(IPC_EVENTS.REVIEW_SYNC_CAPTURE_VIDEO_FRAME, {
 				x: bounds.left,
@@ -658,20 +515,10 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 				width: bounds.width,
 				height: bounds.height,
 			}) as ReviewSyncMarkerCapture;
-			const videoTimeAfterCapture = options.player.value.getCurrentTime();
+			if (!isCurrent()) return;
+			const videoTimeAfterCapture = player.getCurrentTime();
 			const videoTimeAfterCapturedAt = Date.now();
-			if (options.playerStateRevision.value !== playerStateRevisionAtCaptureStart) {
-				throw new Error('YouTube player state changed while reading the sync marker');
-			}
-			if (options.playerSeekRevision.value !== playerSeekRevisionAtCaptureStart) {
-				throw new Error('Video position changed while reading the sync marker');
-			}
-			if (options.getSelectedVideoID() !== selectedVideo.id) {
-				throw new Error('The selected video changed while reading the marker');
-			}
-			if (options.player.value.getVideoId() !== selectedVideo.id) {
-				throw new Error('YouTube displayed a different video while reading the marker');
-			}
+			const playedMs = youtube.playedMs();
 			if (!markerCapture?.dataUrl || typeof markerCapture.dataUrl !== 'string') {
 				throw new Error('Electron did not return a captured YouTube frame');
 			}
@@ -687,7 +534,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			) / 2;
 			const sampleDurationMs = Math.max(1, videoTimeAfterCapturedAt - videoTimeBeforeCapturedAt);
 			const allowedVideoMovementSeconds = sampleDurationMs / 1000
-				* (options.player.value.getPlaybackRate() || 1)
+				* player.getPlaybackRate()
 				+ 0.5;
 			if (
 				!Number.isFinite(videoTimeBeforeCapture)
@@ -714,21 +561,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 				markerCapture.markerBounds,
 				approximateTimestampMs,
 			);
-			if (options.playerStateRevision.value !== playerStateRevisionAtCaptureStart) {
-				throw new Error('YouTube player state changed while decoding the sync marker');
-			}
-			if (options.playerSeekRevision.value !== playerSeekRevisionAtCaptureStart) {
-				throw new Error('Video position changed while decoding the sync marker');
-			}
-			if (options.getSelectedVideoID() !== selectedVideo.id) {
-				throw new Error('The selected video changed while decoding the sync marker');
-			}
-			if (options.player.value.getVideoId() !== selectedVideo.id) {
-				throw new Error('YouTube changed videos while decoding the sync marker');
-			}
-			if ((getPendingSeek()?.id ?? null) !== syncMarkerSeekIDAtCaptureStart) {
-				throw new Error('A newer video seek started while decoding the sync marker');
-			}
+			if (!isCurrent()) return;
 			const previousAnchor = getActiveAnchor();
 			const anchorDifferenceMs = previousAnchor
 				? marker.timestampMs - (
@@ -740,6 +573,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 				marker.timestampMs,
 				videoTimeSeconds,
 				frameCapturedAt,
+				playedMs,
 				!automatic,
 			);
 			const shouldApply = !handledBySeekSynchronization && shouldApplyAnchor(
@@ -790,9 +624,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 			}
 			lastAutoFailureLogTime = 0;
 		} catch (error) {
-			// A read may finish after the user switched streams. Its failure
-			// belongs to the previous video, just like its captured pixels.
-			if (options.getSelectedVideoID() !== selectedVideo.id || options.syncUnavailable.value) return;
+			if (!isCurrent()) return;
 			if (automatic) {
 				const now = Date.now();
 				if (now - lastAutoFailureLogTime >= AUTO_FAILURE_LOG_INTERVAL_MS) {
@@ -808,75 +640,54 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 				);
 				log.warn('Prototype review sync marker capture failed', error);
 			}
-			const activePendingSeek = getPendingSeek();
-			if (activePendingSeek) {
-				if (activePendingSeek.id !== syncMarkerSeekIDAtCaptureStart) {
-					scheduleAutomaticRead(SEEK_FIRST_READ_DELAY_MS);
-				} else {
-					activePendingSeek.readFailures++;
-					if (activePendingSeek.readFailures >= SEEK_MAX_READ_FAILURES) {
-						pendingSeek = null;
-						options.seekCoordinator.finish(
-							activePendingSeek.seekRequestID,
-							'unverified',
-							'Sync marker could not be read after seeking',
+			if (activeSeek) {
+				activeSeek.readFailures++;
+				if (activeSeek.readFailures >= SEEK_MAX_READ_FAILURES) {
+					pendingSeek = null;
+					if (!automatic) {
+						showStatus(
+							activeSeek.phase === 'verification'
+								? 'Seek correction could not be verified'
+								: 'Seek completed, but its sync marker could not be verified',
+							'error',
 						);
-						if (!automatic) {
-							showStatus(
-								activePendingSeek.phase === 'verification'
-									? 'Seek correction could not be verified'
-									: 'Seek completed, but its sync marker could not be verified',
-								'error',
-							);
-						}
-						log.debug('Stopped seek synchronization after repeated marker read failures', {
-							videoId: activePendingSeek.videoId,
-							readFailures: activePendingSeek.readFailures,
-						});
-					} else {
-						const retryDelayMs = Math.min(
-							SEEK_OBSERVATION_INTERVAL_MS
-								* 2 ** (activePendingSeek.readFailures - 1),
-							SEEK_READ_FAILURE_BACKOFF_MAX_MS,
-						);
-						scheduleAutomaticRead(retryDelayMs);
 					}
+					log.debug('Stopped seek synchronization after repeated marker read failures', {
+						videoId: activeSeek.videoId,
+						readFailures: activeSeek.readFailures,
+					});
+				} else {
+					const retryDelayMs = Math.min(
+						SEEK_OBSERVATION_INTERVAL_MS
+							* 2 ** (activeSeek.readFailures - 1),
+						SEEK_READ_FAILURE_BACKOFF_MAX_MS,
+					);
+					scheduleAutomaticRead(retryDelayMs);
 				}
 			}
 		} finally {
 			isCapturing.value = false;
-			if (!automatic) options.revealControls();
+			if (!automatic) {
+				if (status.value === readingStatus) status.value = '';
+				options.revealControls();
+			}
 		}
 	}
 
 	function onPlayerStateChange(playerState: ReviewYoutubePlayerState): void {
 		switch (playerState) {
 			case 'unstarted':
-				markPendingSeekStopped();
+			case 'buffering':
 				if (getPendingSeek()) scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
 				else clearScheduledRead();
 				break;
 			case 'cued':
-				markPendingSeekStopped();
 				clearScheduledRead();
 				break;
 			case 'playing':
-				markPendingSeekPlaying();
-				scheduleAutomaticRead();
-				break;
 			case 'paused':
-				markPendingSeekStopped();
-				scheduleAutomaticRead();
-				break;
-			case 'buffering':
-				markPendingSeekStopped();
-				if (getPendingSeek()) scheduleAutomaticRead(SEEK_OBSERVATION_INTERVAL_MS);
-				else clearScheduledRead();
-				break;
 			case 'ended':
-				markPendingSeekStopped();
 				scheduleAutomaticRead();
-				break;
 		}
 	}
 
@@ -887,33 +698,32 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		scheduleAutomaticRead(getPendingSeek() ? SEEK_FIRST_READ_DELAY_MS : SEEK_SETTLE_READ_DELAY_MS);
 	}
 
-	function onSelectedVideoChange(videoID: string | null | undefined): void {
+	function onSelectedVideoChange(): void {
 		clearScheduledRead();
 		status.value = '';
-		if (anchor.value && anchor.value.videoId !== videoID) {
-			anchor.value = null;
-		}
 		pendingReanchor = null;
-		cancelPendingSeek('Selected video changed');
+		cancelPendingSeek();
 	}
 
 	function onPlayerBeforeChange(): void {
 		clearScheduledRead();
-		options.seekCoordinator.cancel('YouTube player instance changed');
-		cancelPendingSeek('YouTube player instance changed');
+		// An iframe retry keeps the jump, but never pair samples across players.
+		if (pendingSeek) {
+			pendingSeek.pausedFrame = undefined;
+			pendingSeek.previousObservation = undefined;
+			pendingSeek.lastFrame = undefined;
+		}
+		pendingReanchor = null;
 	}
 
-	function failActiveSeek(message: string, clearScheduled = false): void {
-		if (clearScheduled) clearScheduledRead();
-		const seekState = options.seekCoordinator.state;
+	function failActiveSeek(message: string): void {
+		clearScheduledRead();
+		if (pendingSeek) reportSeekFailure(message);
 		pendingSeek = null;
-		if (seekState) options.seekCoordinator.finish(seekState.requestID, 'failed', message);
 	}
 
 	function reportSeekFailure(message: string): void {
-		// Automatic marker verification ends as `unverified` and never reaches
-		// this path. Failed/unavailable seek requests are direct action failures,
-		// so keep those visible even while routine sync feedback is suppressed.
+		// Direct action failures stay visible even with automatic sync feedback off.
 		showStatus(message, 'error');
 		log.warn('Review seek failed', message);
 	}
@@ -929,7 +739,6 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 
 	onMounted(() => {
 		document.addEventListener('visibilitychange', onVisibilityChange);
-		void loadManualOffsets();
 		autoReadInterval = window.setInterval(() => {
 			void capture('periodic');
 		}, AUTO_READ_INTERVAL_MS);
@@ -938,8 +747,7 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 	onBeforeUnmount(() => {
 		document.removeEventListener('visibilitychange', onVisibilityChange);
 		clearScheduledRead();
-		cancelPendingSeek('Reviews closed');
-		options.seekCoordinator.cancel('Reviews closed');
+		cancelPendingSeek();
 		if (autoReadInterval !== null) {
 			window.clearInterval(autoReadInterval);
 			autoReadInterval = null;
@@ -951,20 +759,15 @@ export function useReviewVideoSynchronization(options: ReviewVideoSynchronizatio
 		capture,
 		dismissStatus,
 		failActiveSeek,
-		getAbsoluteLogTimestampForVideoTime,
-		getPendingSeek,
-		getVideoTimeForAbsoluteLogTimestamp,
 		isCapturing,
-		manualOffsetSeconds,
 		onPlayerBeforeChange,
+		onPosition,
 		onPlayerSeekDispatched,
 		onPlayerStateChange,
 		onSelectedVideoChange,
 		queueSeek,
 		reportSeekFailure,
-		setManualOffsetSeconds,
 		status,
 		statusTone,
-		updatePlaybackRate,
 	};
 }

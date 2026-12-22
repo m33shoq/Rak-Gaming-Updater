@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import ReviewReplayActor from '@/renderer/components/ReviewReplayActor.vue';
 import ReviewReplayMapBackground from '@/renderer/components/ReviewReplayMapBackground.vue';
 import { useReviewTimelinePlayback } from '@/renderer/composables/useReviewTimelinePlayback';
+import { formatReviewFightTime } from '@/renderer/reviewPlayback';
 import { useReplayViewport } from '@/renderer/composables/useReplayViewport';
 import {
 	getReplayExtensionActors,
@@ -35,7 +36,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
 	seek: [seconds: number];
-	togglePlayback: [];
+	setPlaying: [playing: boolean];
+	step: [seconds: number];
 }>();
 
 const reviewsStore = useReviewsStore();
@@ -44,7 +46,6 @@ const playback = useReviewTimelinePlayback();
 const loading = computed(() => reviewsStore.isFightReplayLoadingFor(props.reportCode, props.fightID));
 const error = computed(() => reviewsStore.getFightReplayErrorFor(props.reportCode, props.fightID) || '');
 const previewTimestamp = ref<number | null>(null);
-const scrubbing = ref(false);
 const selectedActorKey = ref<string | null>(null);
 const showNames = ref(true);
 const showMap = ref(true);
@@ -75,11 +76,7 @@ const timestamp = computed(() => (
 	previewTimestamp.value
 	?? Math.max(0, Math.min(1, playback.cursorPercent.value)) * (replay.value?.duration || 0)
 ));
-const playing = computed(() => playback.playing.value);
-
-watch(() => playback.cursorPercent.value, () => {
-	if (!scrubbing.value) previewTimestamp.value = null;
-});
+const { playing, hasRecording } = playback;
 
 async function loadReplay(force = false): Promise<void> {
 	await reviewsStore.ensureFightReplay(props.reportCode, props.fightID, force);
@@ -304,30 +301,21 @@ function selectActor(key: string): void {
 }
 
 function seek(timestampMs: number): void {
-	const duration = replay.value?.duration || 0;
-	const nextTimestamp = Math.max(0, Math.min(duration, timestampMs));
-	previewTimestamp.value = nextTimestamp;
-	scrubbing.value = false;
-	emit('seek', nextTimestamp / 1000);
+	previewTimestamp.value = null;
+	emit('seek', timestampMs / 1000);
 }
 
 function seekBy(seconds: number): void {
-	seek(timestamp.value + seconds * 1000);
+	previewTimestamp.value = null;
+	emit('step', seconds);
 }
 
 function previewSeek(event: Event): void {
-	scrubbing.value = true;
 	previewTimestamp.value = Number((event.target as HTMLInputElement).value);
 }
 
 function cancelSeekPreview(): void {
-	scrubbing.value = false;
 	previewTimestamp.value = null;
-}
-
-function formatTime(timestampMs: number): string {
-	const seconds = timestampMs / 1000;
-	return `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, '0')}`;
 }
 </script>
 
@@ -429,7 +417,7 @@ function formatTime(timestampMs: number): string {
 
 			<div class="replay-control-deck">
 				<div class="replay-progress-row">
-					<strong class="replay-time">{{ formatTime(timestamp) }}</strong>
+					<strong class="replay-time">{{ formatReviewFightTime(timestamp / 1000) }}</strong>
 					<input
 						aria-label="Seek fight replay and video"
 						type="range"
@@ -441,7 +429,7 @@ function formatTime(timestampMs: number): string {
 						@change="seek(Number(($event.target as HTMLInputElement).value))"
 						@pointercancel="cancelSeekPreview"
 					/>
-					<span class="replay-duration">{{ formatTime(replay.duration) }}</span>
+					<span class="replay-duration">{{ formatReviewFightTime(replay.duration / 1000) }}</span>
 				</div>
 
 				<div v-if="extensionControls.length" class="replay-encounter-controls">
@@ -514,10 +502,11 @@ function formatTime(timestampMs: number): string {
 						<button
 							type="button"
 							class="playback-toggle"
-							:title="playing ? 'Pause video' : 'Play video'"
+							:disabled="!hasRecording"
+							:title="hasRecording ? (playing ? 'Pause video' : 'Play video') : $t('reviews.no_pull_recording')"
 							:aria-label="playing ? 'Pause video' : 'Play video'"
 							:aria-pressed="playing"
-							@click="emit('togglePlayback')"
+							@click="emit('setPlaying', !playing)"
 						>
 							<svg v-if="playing" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3.5v12H5V4Zm6.5 0H15v12h-3.5V4Z" /></svg>
 							<svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="m6 3.5 10 6.5L6 16.5v-13Z" /></svg>
@@ -739,7 +728,7 @@ function formatTime(timestampMs: number): string {
 	font-weight: 500;
 }
 
-.replay-control-deck button:hover {
+.replay-control-deck button:enabled:hover {
 	border-color: rgb(56 189 248 / 48%);
 	background: var(--replay-control-hover);
 	color: var(--replay-accent);
@@ -792,6 +781,13 @@ function formatTime(timestampMs: number): string {
 .replay-transport .playback-toggle svg {
 	width: 17px;
 	height: 17px;
+}
+
+.replay-transport .playback-toggle:disabled {
+	cursor: not-allowed;
+	color: var(--replay-text);
+	border-color: var(--replay-border);
+	background: var(--replay-control);
 }
 
 .seek-step {

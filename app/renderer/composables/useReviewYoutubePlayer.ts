@@ -1,53 +1,71 @@
 import log from 'electron-log/renderer';
 import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 
-import { hasReviewSeekReachedTarget } from '@/renderer/reviewSeekCoordinator';
+import type { ReviewPlaybackSession } from '@/renderer/composables/useReviewPlaybackSession';
+import { hasReviewSeekReachedTarget } from '@/renderer/reviewPlayback';
 import YTPlayer from '@/renderer/yt-player';
 
-export type ReviewYoutubePlayerState =
-	| 'unstarted'
-	| 'cued'
-	| 'playing'
-	| 'paused'
-	| 'buffering'
-	| 'ended';
+export type ReviewYoutubePlayerState = 'unstarted' | 'cued' | 'playing' | 'paused' | 'buffering' | 'ended';
 
 type ReviewYoutubePlayerOptions = {
 	iframe: Readonly<Ref<HTMLIFrameElement | null>>;
-	selectedVideoID: () => string | null;
+	session: ReviewPlaybackSession;
 	onBeforePlayerChange: () => void;
-	onPlaybackUnavailable: (message: string) => void;
 	onPlaybackError: (message: string) => void;
-	onTimeUpdate: (seconds: number) => void;
 	onReady: () => void;
 	onStateChange: (state: ReviewYoutubePlayerState) => void;
-	onPlaybackRateChange: (rate: number) => void;
+	onPosition: (seconds: number) => void;
+	onSeekTimeout: () => void;
 	revealControls: () => void;
 	keepControlsVisible: () => void;
 };
 
-const VIDEO_TIME_UPDATE_HZ = 16;
-const SEEK_STALE_TIME_UPDATE_GUARD_MS = 10_000;
-
-type PendingPlayerTimeSeek = {
-	fromSeconds: number;
-	targetSeconds: number;
-	issuedAt: number;
+type PlayerSeek = {
+	fromSeconds: number | 'load';
+	frame?: boolean;
+	skip?: { startedAt: number; playedAtStart: number };
 };
 
+const VIDEO_TIME_UPDATE_HZ = 16;
+const SEEK_TIMEOUT_MS = 10_000;
+const SKIP_RETRY_MS = 1200;
+const SKIP_TIMEOUT_MS = 30_000;
+
 export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
+	const { session } = options;
 	const player = shallowRef<YTPlayer | null>(null);
 	const isLoaded = ref(false);
+	const loadFailed = ref(false);
 	const isPlaying = ref(false);
-	const currentTime = ref(0);
 	const reloadRevision = ref(0);
 	const stateRevision = ref(0);
 	const seekRevision = ref(0);
+	const skipPending = ref(false);
+	let seek: PlayerSeek | null = null;
+	let waitForPlayState = false;
+	let confirmationTimeout: number | null = null;
 	let reloadTimeout: number | null = null;
 	let retried = false;
-	let pendingPlayerTimeSeek: PendingPlayerTimeSeek | null = null;
+
+	// Monotonic time spent playing, in media milliseconds. Both short skips
+	// and marker verification need the same accounting for speed and stalls.
+	let played = 0;
+	let rate = 0;
+	let rateChangedAt = 0;
+
+	function playedMs(): number {
+		return played + (performance.now() - rateChangedAt) * rate;
+	}
+
+	function setPlaybackRate(next: number): void {
+		played = playedMs();
+		rateChangedAt = performance.now();
+		rate = next;
+		isPlaying.value = next > 0;
+	}
 
 	function reload(): void {
+		loadFailed.value = false;
 		reloadRevision.value++;
 		log.info('Reloading YouTube player, reload count:', reloadRevision.value);
 	}
@@ -56,81 +74,194 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		if (reloadTimeout === null) return;
 		window.clearTimeout(reloadTimeout);
 		reloadTimeout = null;
+		// The iframe API can still load a different recording.
+		isLoaded.value = true;
 	}
 
-	watch(options.selectedVideoID, () => {
+	watch(() => session.videoID, id => {
 		cancelReload();
+		// Resolving a pending pull may pick a different recording. Keep any
+		// explicit Play or Pause made before the player was ready.
+		clearSeek();
+		setPlaybackRate(0);
+		if (!id) waitForPlayState = false;
 		retried = false;
-	});
+	}, { flush: 'sync' });
 
 	function scheduleReload(videoID: string): void {
-		if (retried || reloadTimeout !== null || !videoID || videoID !== options.selectedVideoID()) return;
+		if (retried || reloadTimeout !== null || !videoID || videoID !== session.videoID) return;
+		// Keep new destinations in the session until the replacement is ready.
+		isLoaded.value = false;
 		reloadTimeout = window.setTimeout(() => {
 			reloadTimeout = null;
-			if (options.selectedVideoID() !== videoID) return;
+			if (session.videoID !== videoID) return;
 			retried = true;
 			reload();
 		}, 1500);
 	}
 
-	function dispatchSeek(seconds: number): void {
-		seekRevision.value++;
-		const targetSeconds = Math.max(0, seconds);
-		pendingPlayerTimeSeek = {
-			fromSeconds: player.value?.getCurrentTime() ?? currentTime.value,
-			targetSeconds,
-			issuedAt: performance.now(),
-		};
-		// The iframe may report its old time while entering buffering and then stop
-		// emitting updates when a seek remains paused. Move the application clock
-		// immediately; the next coherent iframe observation confirms it.
-		currentTime.value = targetSeconds;
-		player.value?.seek(targetSeconds);
+	// The last command and the visible iframe must both refer to the
+	// selected recording. YouTube can report the outgoing video for a while.
+	function isSelectedVideoLoaded(): boolean {
+		const id = session.videoID;
+		return Boolean(id && isLoaded.value && player.value?.videoId === id && player.value.getVideoId() === id);
 	}
 
-	function dispatchLoad(videoID: string, autoplay: boolean, seconds: number): void {
-		seekRevision.value++;
-		const targetSeconds = Math.max(0, seconds);
-		pendingPlayerTimeSeek = {
-			fromSeconds: player.value?.getCurrentTime() ?? currentTime.value,
-			targetSeconds,
-			issuedAt: performance.now(),
-		};
-		currentTime.value = targetSeconds;
-		player.value?.load(videoID, autoplay, targetSeconds);
+	function clampSeconds(seconds: number): number {
+		const duration = isSelectedVideoLoaded() ? player.value.getDuration() : (session.video?.duration ?? 0) / 1000;
+		return Math.max(0, Math.min(seconds, duration > 0 ? duration : Infinity));
 	}
 
-	function acceptPlayerTimeUpdate(seconds: number): boolean {
-		const pending = pendingPlayerTimeSeek;
-		if (!pending) return true;
-		if (
-			performance.now() - pending.issuedAt < SEEK_STALE_TIME_UPDATE_GUARD_MS
-			&& !hasReviewSeekReachedTarget(
-				pending.fromSeconds,
-				pending.targetSeconds,
-				seconds,
-			)
-		) return false;
-		pendingPlayerTimeSeek = null;
+	function clearSeek(): void {
+		if (confirmationTimeout !== null) window.clearTimeout(confirmationTimeout);
+		confirmationTimeout = null;
+		seek = null;
+		skipPending.value = false;
+	}
+
+	// Give a new key batch time to land. If its deltas cancel, the previous
+	// skip still needs verification and keeps its original overall deadline.
+	function postponeSkipRetry(): void {
+		if (seek?.skip) scheduleConfirmation();
+	}
+
+	function scheduleConfirmation(): void {
+		if (confirmationTimeout !== null) window.clearTimeout(confirmationTimeout);
+		confirmationTimeout = window.setTimeout(() => {
+			confirmationTimeout = null;
+			const skip = seek?.skip;
+			const canSample = isSelectedVideoLoaded() && !player.value.isCued();
+			if (canSample && observe(player.value.getCurrentTime())) return;
+			if (canSample && skip && performance.now() - skip.startedAt < SKIP_TIMEOUT_MS) {
+				dispatchSeek(session.videoSeconds, { skipStartedAt: skip.startedAt });
+				return;
+			}
+			// If the player is showing a different frame, hand control back to
+			// YouTube. A late marker must not restart the abandoned jump.
+			if (canSample && seek) options.onSeekTimeout();
+			clearSeek();
+			waitForPlayState = false;
+			if (canSample) observe(player.value.getCurrentTime());
+		}, seek?.skip ? SKIP_RETRY_MS : SEEK_TIMEOUT_MS);
+	}
+
+	function issue(seconds: number, play: boolean, command: PlayerSeek): void {
+		seekRevision.value++;
+		if (play !== session.playing) waitForPlayState = false;
+		seek = command;
+		skipPending.value = !!command.skip;
+		session.setPosition(seconds, play);
+		scheduleConfirmation();
+	}
+
+	function dispatchSeek(seconds: number, { frameOrigin, skipStartedAt, play }: {
+		frameOrigin?: number;
+		skipStartedAt?: number;
+		play?: boolean;
+	} = {}): void {
+		const active = player.value;
+		// seekTo starts a thumbnail. While it loads, every control must move
+		// the cue instead. A paused navigation can also replace a playing video.
+		if (!isSelectedVideoLoaded() || active.isCued() || (play === false && active.getState() !== 'paused')) {
+			return dispatchLoad(play ?? session.playing, seconds);
+		}
+		// Measure from this iframe. A retry already has its destination in the session.
+		issue(seconds, play ?? session.playing, {
+			fromSeconds: frameOrigin ?? active.getCurrentTime(),
+			frame: frameOrigin != null,
+			skip: skipStartedAt != null ? {
+				startedAt: skipStartedAt,
+				playedAtStart: playedMs(),
+			} : undefined,
+		});
+		active.seek(seconds);
+		if (play) active.play();
+	}
+
+	function dispatchLoad(autoplay: boolean, seconds: number): void {
+		setPlaybackRate(0);
+		issue(seconds, autoplay, { fromSeconds: 'load' });
+		player.value.load(session.videoID, autoplay, seconds);
+	}
+
+	function stepFrame(delta: number): void {
+		// While waiting for a larger jump or looking at a thumbnail, step
+		// from its destination. Held steps wait for the actual frame.
+		let origin = session.videoSeconds;
+		if (seek?.frame && typeof seek.fromSeconds === 'number') {
+			const observed = player.value.getCurrentTime();
+			origin = hasReviewSeekReachedTarget(seek.fromSeconds, origin, observed, isPlaying.value)
+				? observed : seek.fromSeconds;
+		}
+		const target = clampSeconds(origin + delta);
+		if (target !== origin) dispatchSeek(target, { frameOrigin: origin });
+	}
+
+	function setPlaying(play: boolean): void {
+		if (!session.videoID) return;
+		session.setPlaying(play);
+		waitForPlayState = true;
+		if (session.request || !isLoaded.value) return;
+		if (!isSelectedVideoLoaded()) return dispatchLoad(play, session.videoSeconds);
+		scheduleConfirmation();
+		if (play) player.value.play();
+		else player.value.pause();
+	}
+
+	function toggleVisiblePlayer(): void {
+		if (isSelectedVideoLoaded()) return setPlaying(!session.playing);
+		// Space and K address the visible, outgoing video during a switch.
+		const active = player.value;
+		const state = active.getState();
+		if (state === 'playing' || state === 'buffering') active.pause();
+		else active.play();
+	}
+
+	// Confirm time and state together. A delayed pause is just as stale as the
+	// frame it accompanies. After landing, native controls drive the session.
+	function observe(seconds: number): boolean {
+		if (!isSelectedVideoLoaded() || session.request || !session.hasPosition || !Number.isFinite(seconds)) return false;
+		const state = player.value.getState();
+		if (state !== 'playing' && state !== 'paused' && state !== 'ended') return false;
+		const playing = state === 'playing';
+		if (waitForPlayState && state !== 'ended' && session.playing !== playing) return false;
+		if (seek) {
+			const { fromSeconds: from, skip } = seek;
+			const target = session.videoSeconds;
+			if (!hasReviewSeekReachedTarget(from, target, seconds, playing)) return false;
+			// Natural playback can cross a short forward skip before the player
+			// acts on it. Reaching the end of the video is already definitive.
+			if (playing && skip && typeof from === 'number' && target > from + 0.2) {
+				const progress = (playedMs() - skip.playedAtStart) / 1000;
+				if (seconds <= from + progress + 0.2) return false;
+			}
+		}
+		if (seek || waitForPlayState) clearSeek();
+		waitForPlayState = false;
+		session.setPosition(seconds, playing);
+		options.onPosition(seconds);
 		return true;
 	}
 
 	function emitStoppedState(state: Exclude<ReviewYoutubePlayerState, 'playing'>): void {
+		if (!isSelectedVideoLoaded()) return;
+		// Only a requested Pause can be acknowledged by a thumbnail.
+		if (state === 'cued' && !session.playing) waitForPlayState = false;
 		stateRevision.value++;
 		options.onStateChange(state);
-		isPlaying.value = false;
+		setPlaybackRate(0);
 		options.keepControlsVisible();
 	}
 
 	watch(options.iframe, (element) => {
 		cancelReload();
 		options.onBeforePlayerChange();
-		pendingPlayerTimeSeek = null;
 		stateRevision.value++;
-		isPlaying.value = false;
+		setPlaybackRate(0);
 		options.keepControlsVisible();
 
 		if (player.value) {
+			clearSeek();
 			log.info('Destroying existing YouTube player instance');
 			player.value.destroy();
 			player.value = null;
@@ -154,32 +285,37 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		player.value = nextPlayer;
 
 		nextPlayer.on('unplayable', ({ videoId, errorCode }) => {
-			if (videoId && videoId !== options.selectedVideoID()) return;
-			pendingPlayerTimeSeek = null;
-			isPlaying.value = false;
+			if (!videoId || videoId !== session.videoID) return;
+			setPlaybackRate(0);
 			stateRevision.value++;
 			options.keepControlsVisible();
-			options.onPlaybackUnavailable('YouTube could not play the selected video');
 			log.info('YouTube video unplayable:', videoId, errorCode);
-			// Embedding can be permanently disabled. Recreating the iframe must
-			// never reset the retry budget for the current selection.
+			// Recreating the iframe keeps the selection, time and play choice.
+			// A permanent embed error exhausts the retry for this recording.
+			clearSeek();
 			if (errorCode === 150 || errorCode === 153) scheduleReload(videoId);
+			if (reloadTimeout !== null) {
+				options.onBeforePlayerChange();
+				return;
+			}
+			waitForPlayState = false;
+			session.setPlaying(false);
+			options.onPlaybackError('YouTube could not play the selected video');
 		});
 
 		nextPlayer.on('error', (error) => {
-			pendingPlayerTimeSeek = null;
+			clearSeek();
+			waitForPlayState = false;
+			session.setPlaying(false);
+			setPlaybackRate(0);
+			isLoaded.value = false;
+			loadFailed.value = true;
 			stateRevision.value++;
 			options.onPlaybackError('YouTube player error');
-			log.info('YouTube embed error:', error);
-			alert(`Error embedding video. Error code: ${error}`);
+			log.warn('YouTube embed error', error);
 		});
 
-		nextPlayer.on('timeupdate', (seconds) => {
-			if (!acceptPlayerTimeUpdate(seconds)) return;
-			currentTime.value = seconds;
-			options.onTimeUpdate(seconds);
-		});
-
+		nextPlayer.on('timeupdate', observe);
 		nextPlayer.on('unstarted', () => emitStoppedState('unstarted'));
 		nextPlayer.on('cued', () => emitStoppedState('cued'));
 
@@ -192,9 +328,9 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		});
 
 		nextPlayer.on('playing', () => {
-			cancelReload();
+			if (!isSelectedVideoLoaded()) return;
 			stateRevision.value++;
-			isPlaying.value = true;
+			setPlaybackRate(nextPlayer.getPlaybackRate());
 			options.onStateChange('playing');
 			options.revealControls();
 		});
@@ -202,24 +338,36 @@ export function useReviewYoutubePlayer(options: ReviewYoutubePlayerOptions) {
 		nextPlayer.on('paused', () => emitStoppedState('paused'));
 		nextPlayer.on('buffering', () => emitStoppedState('buffering'));
 		nextPlayer.on('ended', () => emitStoppedState('ended'));
-		nextPlayer.on('playbackRateChange', options.onPlaybackRateChange);
+		nextPlayer.on('playbackRateChange', rate => {
+			if (isPlaying.value && isSelectedVideoLoaded()) setPlaybackRate(rate);
+		});
 	});
 
 	onBeforeUnmount(() => {
 		cancelReload();
+		clearSeek();
 		player.value?.destroy();
-		pendingPlayerTimeSeek = null;
+		session.setPlaying(false);
 		player.value = null;
 		isLoaded.value = false;
-		isPlaying.value = false;
+		setPlaybackRate(0);
 	});
 
 	return {
-		currentTime,
-		dispatchLoad,
+		clampSeconds,
+		postponeSkipRetry,
+		skipPending,
+		stepFrame,
+		isSelectedVideoLoaded,
+		observe,
+		setPlaying,
+		toggleVisiblePlayer,
 		dispatchSeek,
 		isLoaded,
+		loadFailed,
+		reload,
 		isPlaying,
+		playedMs,
 		player,
 		reloadRevision,
 		seekRevision,

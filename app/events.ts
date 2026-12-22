@@ -117,7 +117,6 @@ export const IPC_EVENTS = {
 	WINDOW_MAXIMIZE_TOGGLE_CALLBACK: 'maximize-app-changed',
 	TIMELINE_WINDOW_OPEN: 'timeline-window-open',
 	TIMELINE_WINDOW_STATUS_GET: 'timeline-window-status-get',
-	TIMELINE_WINDOW_CONTEXT_GET: 'timeline-window-context-get',
 	TIMELINE_WINDOW_CONTEXT_SET: 'timeline-window-context-set',
 	TIMELINE_WINDOW_CONTEXT_READY: 'timeline-window-context-ready',
 	TIMELINE_WINDOW_CONTEXT_UPDATED: 'timeline-window-context-updated',

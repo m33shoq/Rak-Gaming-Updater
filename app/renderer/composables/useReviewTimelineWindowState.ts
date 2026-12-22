@@ -10,7 +10,7 @@ import {
 	type ReviewTimelineWindowAction,
 } from '@/timelineWindow';
 
-type TimelineWindowActionHandler = (action: ReviewTimelineWindowAction) => boolean;
+type TimelineWindowActionHandler = (action: ReviewTimelineWindowAction) => void;
 
 type ReviewTimelineWindowStateOptions = {
 	onReattached: () => void;
@@ -30,42 +30,11 @@ export function useReviewTimelineWindowState(options: ReviewTimelineWindowStateO
 		return action.type === 'seek' || action.type === 'seek-pull';
 	}
 
-	function coalesceActions(actions: ReviewTimelineWindowAction[]): ReviewTimelineWindowAction[] {
-		let newestSeekIndex = -1;
-		for (let index = actions.length - 1; index >= 0; index--) {
-			if (!isSeekAction(actions[index])) continue;
-			newestSeekIndex = index;
-			break;
-		}
-		return actions.filter((action, index) => (
-			!isSeekAction(action) || index === newestSeekIndex
-		));
-	}
-
-	function flushPendingActions(): void {
-		if (!actionHandler || pendingActions.value.length === 0) return;
-		const queuedActions = coalesceActions(pendingActions.value);
-		pendingActions.value = [];
-		const deferredActions: ReviewTimelineWindowAction[] = [];
-		queuedActions.forEach(action => {
-			try {
-				if (!actionHandler?.(action)) deferredActions.push(action);
-			} catch (error) {
-				log.error('Failed to handle detached timeline action', { action, error });
-				deferredActions.push(action);
-			}
-		});
-		if (deferredActions.length > 0) {
-			pendingActions.value = coalesceActions([
-				...deferredActions,
-				...pendingActions.value,
-			]);
-		}
-	}
-
 	function registerActionHandler(handler: TimelineWindowActionHandler): () => void {
 		actionHandler = handler;
-		flushPendingActions();
+		const queued = pendingActions.value;
+		pendingActions.value = [];
+		queued.forEach(receiveAction);
 		return () => {
 			if (actionHandler === handler) actionHandler = null;
 		};
@@ -75,18 +44,19 @@ export function useReviewTimelineWindowState(options: ReviewTimelineWindowStateO
 		if (!action?.type) return;
 		if (actionHandler) {
 			try {
-				if (actionHandler(action)) return;
+				actionHandler(action);
 			} catch (error) {
 				log.error('Failed to handle detached timeline action', { action, error });
 			}
+			return;
 		}
-		// Player hotkeys describe a momentary key press and must never execute later
-		// against a newly mounted or newly loaded Reviews player.
+		// Queue only until Reviews mounts. The playback coordinator owns iframe
+		// readiness in both windows. Never replay a key press later.
 		if (action.type === 'player-hotkey') return;
-		pendingActions.value = coalesceActions([
-			...pendingActions.value,
-			action,
-		]).slice(-50);
+		const pending = isSeekAction(action)
+			? pendingActions.value.filter(item => !isSeekAction(item) && item.type !== 'step')
+			: pendingActions.value;
+		pendingActions.value = [...pending, action].slice(-50);
 	}
 
 	useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_ACTION, (_event, action: ReviewTimelineWindowAction) => {
@@ -110,7 +80,6 @@ export function useReviewTimelineWindowState(options: ReviewTimelineWindowStateO
 	return {
 		detached,
 		expanded,
-		flushPendingActions,
 		hasPendingActions,
 		registerActionHandler,
 		returnToReviewsRevision,

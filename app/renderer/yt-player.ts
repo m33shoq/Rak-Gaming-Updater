@@ -9,6 +9,7 @@ import log from 'electron-log/renderer';
 import type YT from '@types/youtube'
 
 const YOUTUBE_IFRAME_API_SRC = 'https://www.youtube.com/iframe_api';
+const YOUTUBE_LOAD_TIMEOUT_MS = 15_000;
 
 const YOUTUBE_STATES = {
 	'-1': 'unstarted',
@@ -42,13 +43,34 @@ const YOUTUBE_ERROR = {
 	MISSING_CLIENT_IDENTITY: 153,
 };
 
-const loadIframeAPICallbacks = [];
+// Only Reviews needs the iframe API. Remounts can share a pending script,
+// but a failed script tag must never block a later visit.
+let loadingApi;
+function loadIframeApi() {
+	if (typeof window.YT?.Player === 'function') return Promise.resolve(window.YT);
+	if (!loadingApi) {
+		let timeout;
+		loadingApi = new Promise((resolve, reject) => {
+			timeout = window.setTimeout(() => reject(new Error('YouTube iframe API timed out')), YOUTUBE_LOAD_TIMEOUT_MS);
+			window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+			loadScript(YOUTUBE_IFRAME_API_SRC).catch(reject);
+		}).finally(() => {
+			window.clearTimeout(timeout);
+			delete window.onYouTubeIframeAPIReady;
+			loadingApi = null;
+		});
+	}
+	return loadingApi;
+}
 
 /**
  * YouTube Player. Exposes a better API, with nicer events.
  * @param {HTMLElement|selector} element
  */
 export default class YouTubePlayer extends EventEmitter {
+	// Last requested video. The iframe can still report its predecessor during a load.
+	videoId: string | null = null;
+
 	constructor(element, opts) {
 		super();
 
@@ -83,11 +105,11 @@ export default class YouTubePlayer extends EventEmitter {
 			opts
 		);
 
-		this.videoId = null;
 		this.destroyed = false;
 
 		this._api = null;
 		this._pendingLoad = null;
+		this._waitingForCue = false;
 		this._readyTimeout = null;
 		this._player = null;
 		this._ready = false; // is player ready?
@@ -107,17 +129,11 @@ export default class YouTubePlayer extends EventEmitter {
 		this.on('paused', this._stopInterval);
 		this.on('buffering', this._stopInterval);
 
-		this._loadIframeAPI((err, api) => {
+		loadIframeApi().then(api => {
 			if (this.destroyed) return;
-			if (err) return this._destroy(new Error('YouTube Iframe API failed to load'));
-			log.info('YouTube Iframe API loaded');
 			this._api = api;
-
-			// If there is no player instance, create one.
-			if (!this._player) {
-				this._createPlayer();
-			}
-		});
+			this._createPlayer();
+		}).catch(error => this._destroy(error));
 	}
 
 	load(videoId, autoplay = false, start = 0) {
@@ -131,9 +147,11 @@ export default class YouTubePlayer extends EventEmitter {
 		}
 
 		this._pendingLoad = null;
+		this._waitingForCue = !autoplay;
 		if (autoplay) {
 			this._player.loadVideoById(videoId, start);
 		} else {
+			this._stopInterval();
 			this._player.cueVideoById(videoId, start);
 		}
 	}
@@ -154,8 +172,12 @@ export default class YouTubePlayer extends EventEmitter {
 	}
 
 	seek(seconds) {
-		if (this._ready) this._player.seekTo(seconds, true);
-		else this._queueCommand('seek', seconds);
+		if (!this._ready) return this._queueCommand('seek', seconds);
+		this._player.seekTo(seconds, true);
+	}
+
+	isCued() {
+		return this._waitingForCue || this.getState() === 'cued';
 	}
 
 	setVolume(volume) {
@@ -232,6 +254,7 @@ export default class YouTubePlayer extends EventEmitter {
 	_destroy(err) {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		clearTimeout(this._loadTimeout);
 		clearTimeout(this._readyTimeout);
 		this._pendingLoad = null;
 
@@ -273,45 +296,11 @@ export default class YouTubePlayer extends EventEmitter {
 		}
 	}
 
-	_loadIframeAPI(cb) {
-		// If API is loaded, there is nothing else to do
-		if (window.YT && typeof window.YT.Player === 'function') {
-			return cb(null, window.YT);
-		}
-
-		// Otherwise, queue callback until API is loaded
-		loadIframeAPICallbacks.push(cb);
-
-		const scripts = Array.from(document.getElementsByTagName('script'));
-		const isLoading = scripts.some((script) => script.src === YOUTUBE_IFRAME_API_SRC);
-
-		// If API <script> tag is not present in the page, inject it. Ensures that
-		// if user includes a hardcoded <script> tag in HTML for performance, another
-		// one will not be added
-		if (!isLoading) {
-			loadScript(YOUTUBE_IFRAME_API_SRC).catch((err) => {
-				while (loadIframeAPICallbacks.length) {
-					const loadCb = loadIframeAPICallbacks.shift();
-					loadCb(err);
-				}
-			});
-		}
-
-		const prevOnYouTubeIframeAPIReady = window.onYouTubeIframeAPIReady;
-		window.onYouTubeIframeAPIReady = () => {
-			if (typeof prevOnYouTubeIframeAPIReady === 'function') {
-				prevOnYouTubeIframeAPIReady();
-			}
-			while (loadIframeAPICallbacks.length) {
-				const loadCb = loadIframeAPICallbacks.shift();
-				loadCb(null, window.YT);
-			}
-		};
-	}
-
 	_createPlayer() {
 		if (this.destroyed) return;
 
+		// The API script can load successfully while the embed itself is blocked.
+		this._loadTimeout = setTimeout(() => this._destroy(new Error('YouTube player timed out')), YOUTUBE_LOAD_TIMEOUT_MS);
 		const opts = this._opts;
 		log.info('Creating YouTube Player instance...', opts);
 		this._player = new this._api.Player(this._id, {
@@ -434,6 +423,7 @@ export default class YouTubePlayer extends EventEmitter {
 	 */
 	_onReady() {
 		if (this.destroyed || this._ready || this._readyTimeout !== null) return;
+		clearTimeout(this._loadTimeout);
 
 		this._readyTimeout = setTimeout(() => {
 			this._readyTimeout = null;
@@ -474,30 +464,17 @@ export default class YouTubePlayer extends EventEmitter {
 		}, 2000);
 	}
 
-		/**
-		 * Called when the player's state changes. We emit friendly events so the user
-		 * doesn't need to use YouTube's YT.PlayerState.* event constants.
-		*/
-		_onStateChange(data) {
-		if (this.destroyed) return;
+	_onStateChange(data) {
+		if (this.destroyed || !this.videoId) return;
 
 		const state = YOUTUBE_STATES[data.data];
 		log.debug('YTPlayer:state changed', state);
 
-		if (state) {
-			// Send a 'timeupdate' anytime the state changes. When the video halts for any
-			// reason ('paused', 'buffering', or 'ended') no further 'timeupdate' events
-			// should fire until the video unhalts.
-			if (['paused', 'buffering', 'ended'].includes(state)) this._onTimeupdate();
-
-			this.emit(state);
-
-			// When the video changes ('unstarted' or 'cued') or starts ('playing') then a
-			// 'timeupdate' should follow afterwards (never before!) to reset the time.
-			if (['unstarted', 'playing', 'cued'].includes(state)) this._onTimeupdate();
-		} else {
-			throw new Error('Unrecognized state change: ' + data);
-		}
+		if (!state) throw new Error('Unrecognized state change: ' + data);
+		// A thumbnail or buffering event cannot confirm a seek.
+		if (state === 'paused' || state === 'ended') this._onTimeupdate();
+		this.emit(state);
+		if (state === 'playing') this._onTimeupdate();
 	}
 
 	/**
@@ -538,7 +515,10 @@ export default class YouTubePlayer extends EventEmitter {
 			|| code === YOUTUBE_ERROR.NOT_FOUND || code === YOUTUBE_ERROR.INVALID_PARAM
 		) {
 			this._stopInterval();
-			return this.emit('unplayable', { videoId: this.videoId, errorCode: code, data: data });
+			// Late state changes from this load cannot describe the next retry.
+			const videoId = this.videoId;
+			this.videoId = null;
+			return this.emit('unplayable', { videoId, errorCode: code, data });
 		}
 
 		// Unexpected error, does not match any known type
@@ -550,7 +530,11 @@ export default class YouTubePlayer extends EventEmitter {
 	 * has been updated.
 	 */
 	_onTimeupdate() {
-		this.emit('timeupdate', this.getCurrentTime());
+		const seconds = this._player.getCurrentTime();
+		// YouTube can report a placeholder zero even on the first playing tick.
+		if (this._waitingForCue && (seconds === 0 || this.getVideoId() !== this.videoId)) return;
+		this._waitingForCue = false;
+		this.emit('timeupdate', seconds);
 	}
 
 	_startInterval() {

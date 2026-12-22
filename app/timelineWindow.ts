@@ -20,6 +20,7 @@ export type ReviewTimelineWindowContext = {
 	fightDuration: number;
 	cursorPercent: number;
 	playing: boolean;
+	hasRecording: boolean;
 	viewMode: ReviewTimelineViewMode;
 	title: string;
 };
@@ -30,7 +31,8 @@ export type ReviewTimelineWindowAction =
 	| { type: 'open-fight'; fightID?: number }
 	| { type: 'open-death'; deathID: number }
 	| { type: 'open-pull-death'; fightID: number; deathID: number }
-	| { type: 'toggle-playback' }
+	| { type: 'set-playing'; playing: boolean }
+	| { type: 'step'; seconds: number }
 	| { type: 'player-hotkey'; input: ReviewPlayerHotkeyInput }
 	| { type: 'view-mode'; viewMode: ReviewTimelineViewMode };
 

@@ -1,11 +1,10 @@
-import log from 'electron-log/renderer';
-import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 import { useIpcOn } from '@/renderer/composables/useIpcOn';
-import { isExcludedPlayerHotkeyTarget } from '@/renderer/reviewPlayerHotkeys';
-import { hasReviewSeekReachedTarget } from '@/renderer/reviewSeekCoordinator';
-import type YTPlayer from '@/renderer/yt-player';
+import { isExcludedPlayerHotkeyTarget, isReviewPlayerHotkey } from '@/renderer/reviewPlayerHotkeys';
+import type { ReviewPlaybackSession } from '@/renderer/composables/useReviewPlaybackSession';
+import type { useReviewYoutubePlayer } from '@/renderer/composables/useReviewYoutubePlayer';
 import type { ReviewPlayerHotkeyInput } from '@/timelineWindow';
 
 const DEFAULT_SEEK_SECONDS = 5;
@@ -15,8 +14,6 @@ const CTRL_SEEK_SECONDS = 60;
 const TEN_SECOND_SEEK_SECONDS = 10;
 const FRAME_SEEK_SECONDS = 1 / 30;
 const SEEK_DEBOUNCE_MS = 80;
-const SEEK_RETRY_MS = 1200;
-const SEEK_MAX_PENDING_MS = 30_000;
 const SEEK_TARGET_EPSILON_SECONDS = 0.001;
 const SEEK_INDICATOR_MIN_VISIBLE_MS = 500;
 const SEEK_HOLD_INITIAL_INTERVAL_MS = 350;
@@ -28,16 +25,12 @@ type PlayerMouseDownPayload = {
 };
 
 type ReviewPlayerHotkeyOptions = {
-	player: Ref<YTPlayer | null>;
-	isPlaying: Ref<boolean>;
-	hasSelectedVideo: () => boolean;
+	session: ReviewPlaybackSession;
+	youtube: ReturnType<typeof useReviewYoutubePlayer>;
 	revealControls: () => void;
 	closeHotkeyGuide: () => boolean;
 	requestFullscreenToggle: () => void;
-	requestQueuedSeek: (seconds: number) => void;
-	dispatchFrameSeek: (seconds: number) => void;
-	cancelActiveSeek: (reason: string) => void;
-	cancelSynchronizedSeek: (reason: string) => void;
+	cancelActiveSeek: () => void;
 };
 
 function formatSeekDelta(seconds: number): string {
@@ -51,26 +44,16 @@ function formatSeekDelta(seconds: number): string {
 }
 
 export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
+	const { session, youtube } = options;
 	const queuedSeekDeltaSeconds = ref<number | null>(null);
 	let seekDispatchTimeout: number | null = null;
-	let seekRetryTimeout: number | null = null;
+	let queuedDelta = 0;
 	let seekIndicatorHideTimeout: number | null = null;
 	let seekIndicatorUpdatedAt = 0;
-	let seekIndicatorCommittedDeltaSeconds = 0;
 	let seekHoldState: {
 		signature: string;
 		startedAt: number;
 		lastAcceptedAt: number;
-	} | null = null;
-	let seekState: {
-		originSeconds: number;
-		targetSeconds: number;
-		dispatchedFromSeconds: number | null;
-		dispatchedTargetSeconds: number | null;
-		dispatchedAt: number | null;
-		playbackRateAtDispatch: number;
-		wasPlayingAtDispatch: boolean;
-		lastInputAt: number;
 	} | null = null;
 
 	const queuedSeekDeltaLabel = computed(() => {
@@ -98,77 +81,38 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 		return 'youtube-player-seek-queue--neutral';
 	});
 
-	function clearSeekTimeouts(): void {
-		if (seekDispatchTimeout !== null) {
-			window.clearTimeout(seekDispatchTimeout);
-			seekDispatchTimeout = null;
-		}
-		if (seekRetryTimeout !== null) {
-			window.clearTimeout(seekRetryTimeout);
-			seekRetryTimeout = null;
-		}
-	}
-
 	function hideQueuedSeekIndicator(): void {
-		if (seekIndicatorHideTimeout !== null) {
-			window.clearTimeout(seekIndicatorHideTimeout);
-			seekIndicatorHideTimeout = null;
-		}
+		if (seekIndicatorHideTimeout !== null) window.clearTimeout(seekIndicatorHideTimeout);
+		seekIndicatorHideTimeout = null;
 		queuedSeekDeltaSeconds.value = null;
-		seekIndicatorCommittedDeltaSeconds = 0;
-	}
-
-	function showQueuedSeekIndicator(deltaSeconds: number): void {
-		if (seekIndicatorHideTimeout !== null) {
-			window.clearTimeout(seekIndicatorHideTimeout);
-			seekIndicatorHideTimeout = null;
-		}
-		seekIndicatorUpdatedAt = performance.now();
-		queuedSeekDeltaSeconds.value = deltaSeconds;
-	}
-
-	function finishQueuedSeek(): void {
-		const completedState = seekState;
-		if (completedState) {
-			seekIndicatorCommittedDeltaSeconds += completedState.targetSeconds
-				- completedState.originSeconds;
-		}
-		clearSeekTimeouts();
-		seekState = null;
-		const remainingVisibleMs = SEEK_INDICATOR_MIN_VISIBLE_MS
-			- (performance.now() - seekIndicatorUpdatedAt);
-		if (remainingVisibleMs <= 0) {
-			hideQueuedSeekIndicator();
-			return;
-		}
-		seekIndicatorHideTimeout = window.setTimeout(() => {
-			seekIndicatorHideTimeout = null;
-			hideQueuedSeekIndicator();
-		}, remainingVisibleMs);
 	}
 
 	function clearQueuedSeek(): void {
-		clearSeekTimeouts();
-		seekState = null;
+		if (seekDispatchTimeout !== null) window.clearTimeout(seekDispatchTimeout);
+		seekDispatchTimeout = null;
+		queuedDelta = 0;
 		seekHoldState = null;
 		hideQueuedSeekIndicator();
 	}
 
-	function togglePlayPause(): void {
-		const activePlayer = options.player.value;
-		if (!activePlayer) return;
+	// Keep accumulating the label while a skip is in flight, then leave it
+	// visible for at least half a second from the last press.
+	function scheduleIndicatorHide(): void {
+		if (queuedSeekDeltaSeconds.value === null || seekDispatchTimeout !== null) return;
+		if (youtube.skipPending.value) return;
+		if (seekIndicatorHideTimeout !== null) return;
+		const remaining = SEEK_INDICATOR_MIN_VISIBLE_MS - (performance.now() - seekIndicatorUpdatedAt);
+		if (remaining <= 0) hideQueuedSeekIndicator();
+		else seekIndicatorHideTimeout = window.setTimeout(hideQueuedSeekIndicator, remaining);
+	}
+	watch(youtube.skipPending, scheduleIndicatorHide);
 
-		const state = activePlayer.getState();
-		if (state === 'playing' || state === 'buffering') {
-			activePlayer.pause();
-			return;
-		}
-
-		activePlayer.play();
+	function canControlPlayer(): boolean {
+		return youtube.isLoaded.value && !!session.videoID;
 	}
 
 	function toggleMute(): void {
-		const activePlayer = options.player.value;
+		const activePlayer = youtube.player.value;
 		if (!activePlayer) return;
 
 		if (activePlayer.isMuted()) {
@@ -188,140 +132,38 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 		return DEFAULT_SEEK_SECONDS;
 	}
 
-	function clampSeekTarget(seconds: number): number {
-		const duration = options.player.value?.getDuration() || 0;
-		return Math.max(0, Math.min(seconds, duration > 0 ? duration : Number.POSITIVE_INFINITY));
-	}
-
-	function isDispatchedSeekComplete(currentTime: number): boolean {
-		const state = seekState;
-		if (
-			!state
-			|| state.dispatchedFromSeconds === null
-			|| state.dispatchedTargetSeconds === null
-		) return false;
-
-		const fromSeconds = state.dispatchedFromSeconds;
-		const targetSeconds = state.dispatchedTargetSeconds;
-		if (!hasReviewSeekReachedTarget(fromSeconds, targetSeconds, currentTime)) return false;
-		if (targetSeconds > fromSeconds) {
-			if (!state.wasPlayingAtDispatch || state.dispatchedAt === null) return true;
-
-			// Crossing a forward target is not proof that YouTube accepted the seek: for
-			// a one-second hotkey the video can naturally reach it before the retry. A
-			// successful seek must put playback measurably ahead of that natural path.
-			const elapsedSeconds = Math.max(0, performance.now() - state.dispatchedAt) / 1000;
-			const naturallyReachableTime = fromSeconds
-				+ elapsedSeconds * state.playbackRateAtDispatch
-				+ 0.2;
-			return currentTime > naturallyReachableTime;
-		}
-		return true;
-	}
-
-	function dispatchQueuedSeek(): void {
-		const state = seekState;
-		if (!state || !options.player.value || !options.hasSelectedVideo()) {
-			clearQueuedSeek();
-			return;
-		}
-
-		clearSeekTimeouts();
-		state.targetSeconds = clampSeekTarget(state.targetSeconds);
-		state.dispatchedFromSeconds = options.player.value.getCurrentTime();
-		state.dispatchedTargetSeconds = state.targetSeconds;
-		state.dispatchedAt = performance.now();
-		state.playbackRateAtDispatch = options.player.value.getPlaybackRate();
-		state.wasPlayingAtDispatch = options.isPlaying.value;
-		options.requestQueuedSeek(state.targetSeconds);
-
-		seekRetryTimeout = window.setTimeout(() => {
-			seekRetryTimeout = null;
-			const pendingState = seekState;
-			if (!pendingState) return;
-			const currentTime = options.player.value?.getCurrentTime();
-			if (typeof currentTime === 'number' && isDispatchedSeekComplete(currentTime)) {
-				onPlayerTimeUpdate(currentTime);
-				return;
-			}
-			if (Date.now() - pendingState.lastInputAt >= SEEK_MAX_PENDING_MS) {
-				log.warn('YouTube hotkey seek was not confirmed before timeout', {
-					targetSeconds: pendingState.targetSeconds,
-				});
-				clearQueuedSeek();
-				return;
-			}
-			dispatchQueuedSeek();
-		}, SEEK_RETRY_MS);
-	}
-
-	function scheduleQueuedSeek(): void {
-		if (seekDispatchTimeout !== null) window.clearTimeout(seekDispatchTimeout);
-		seekDispatchTimeout = window.setTimeout(() => {
-			seekDispatchTimeout = null;
-			dispatchQueuedSeek();
-		}, SEEK_DEBOUNCE_MS);
-	}
-
-	function onPlayerTimeUpdate(currentTime: number): void {
-		const state = seekState;
-		if (!state || !isDispatchedSeekComplete(currentTime)) return;
-
-		const dispatchedTarget = state.dispatchedTargetSeconds;
-		if (
-			dispatchedTarget !== null
-			&& Math.abs(state.targetSeconds - dispatchedTarget) > SEEK_TARGET_EPSILON_SECONDS
-		) {
-			state.dispatchedFromSeconds = null;
-			state.dispatchedTargetSeconds = null;
-			state.dispatchedAt = null;
-			dispatchQueuedSeek();
-			return;
-		}
-
-		finishQueuedSeek();
-	}
-
+	// Batch only key input. The YouTube adapter confirms or retries a skip.
 	function seekByDelta(delta: number): boolean {
-		const activePlayer = options.player.value;
-		if (!activePlayer) return false;
-		options.cancelActiveSeek('Relative hotkey seek');
-		options.cancelSynchronizedSeek('Relative hotkey seek superseded synchronized seek');
-
-		if (!seekState) {
-			const currentTime = activePlayer.getCurrentTime();
-			seekState = {
-				originSeconds: currentTime,
-				targetSeconds: currentTime,
-				dispatchedFromSeconds: null,
-				dispatchedTargetSeconds: null,
-				dispatchedAt: null,
-				playbackRateAtDispatch: activePlayer.getPlaybackRate(),
-				wasPlayingAtDispatch: options.isPlaying.value,
-				lastInputAt: Date.now(),
-			};
+		const before = session.videoSeconds + queuedDelta;
+		const applied = youtube.clampSeconds(before + delta) - before;
+		if (Math.abs(applied) < SEEK_TARGET_EPSILON_SECONDS) return true;
+		options.cancelActiveSeek();
+		queuedDelta += applied;
+		if (seekIndicatorHideTimeout !== null) window.clearTimeout(seekIndicatorHideTimeout);
+		seekIndicatorHideTimeout = null;
+		seekIndicatorUpdatedAt = performance.now();
+		const total = (queuedSeekDeltaSeconds.value ?? 0) + applied;
+		queuedSeekDeltaSeconds.value = Math.abs(total) < SEEK_TARGET_EPSILON_SECONDS ? null : total;
+		if (seekDispatchTimeout === null) {
+			youtube.postponeSkipRetry();
+			seekDispatchTimeout = window.setTimeout(() => {
+				seekDispatchTimeout = null;
+				if (!youtube.isSelectedVideoLoaded()) return clearQueuedSeek();
+				const seconds = youtube.clampSeconds(session.videoSeconds + queuedDelta);
+				queuedDelta = 0;
+				if (Math.abs(seconds - session.videoSeconds) >= SEEK_TARGET_EPSILON_SECONDS) {
+					youtube.dispatchSeek(seconds, { skipStartedAt: performance.now() });
+				}
+				scheduleIndicatorHide();
+			}, SEEK_DEBOUNCE_MS);
 		}
-
-		seekState.targetSeconds = clampSeekTarget(seekState.targetSeconds + delta);
-		seekState.lastInputAt = Date.now();
-		showQueuedSeekIndicator(
-			seekIndicatorCommittedDeltaSeconds + seekState.targetSeconds - seekState.originSeconds,
-		);
-
-		if (seekState.dispatchedTargetSeconds === null) scheduleQueuedSeek();
 		return true;
 	}
 
-	function seekByCurrentPlayerTime(delta: number): boolean {
-		const activePlayer = options.player.value;
-		if (!activePlayer) return false;
-		const currentTime = activePlayer.getCurrentTime();
-		// Frame stepping intentionally bypasses the queued seek coordinator. Its tiny,
-		// immediate steps are the useful behavior and must not wait for marker checks.
+	function stepFrame(delta: number): boolean {
 		clearQueuedSeek();
-		options.cancelActiveSeek('Frame step');
-		options.cancelSynchronizedSeek('Frame step');
-		options.dispatchFrameSeek(clampSeekTarget(currentTime + delta));
+		options.cancelActiveSeek();
+		youtube.stepFrame(delta);
 		return true;
 	}
 
@@ -358,7 +200,7 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 	}
 
 	function getPlayerIframeElement(): HTMLIFrameElement | null {
-		const iframe = options.player.value?._player?.getIframe?.();
+		const iframe = youtube.player.value?._player?.getIframe?.();
 		return iframe instanceof HTMLIFrameElement ? iframe : null;
 	}
 
@@ -375,80 +217,40 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 		if (input.clickCount === 2) {
 			// YouTube handles the first click as play/pause before the app recognizes the
 			// double-click. Reverse that action so fullscreen does not change playback.
-			togglePlayPause();
+			if (canControlPlayer()) youtube.toggleVisiblePlayer();
 			onPlayerDoubleClick();
 		}
 	}
 
 	function handlePlayerHotkey(input: ReviewPlayerHotkeyInput | KeyboardEvent): boolean {
-		if (!options.player.value || !options.hasSelectedVideo()) return false;
+		if (!canControlPlayer() || !isReviewPlayerHotkey(input)) return false;
 		options.revealControls();
-
-		if (input.key === 'ArrowLeft' || input.key === 'ArrowRight') {
-			const delta = getArrowSeekDelta(input);
-			const direction = input.key === 'ArrowRight' ? 1 : -1;
-
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-			return shouldApplyQueuedSeekHotkey(input)
-				? seekByDelta(direction * delta)
-				: true;
+		if ('preventDefault' in input) {
+			input.preventDefault();
+			input.stopPropagation();
 		}
 
-		if (input.ctrlKey || input.metaKey || input.altKey || input.shiftKey) return false;
-
-		if (input.code === 'KeyJ' || input.code === 'KeyL') {
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-
-			const direction = input.code === 'KeyL' ? 1 : -1;
-			return shouldApplyQueuedSeekHotkey(input)
-				? seekByDelta(direction * TEN_SECOND_SEEK_SECONDS)
-				: true;
+		// These controls address the player, even while its recording changes.
+		switch (input.code) {
+			case 'Space':
+			case 'KeyK':
+				if (!input.repeat) youtube.toggleVisiblePlayer();
+				return true;
+			case 'KeyM':
+				if (!input.repeat) toggleMute();
+				return true;
+			case 'KeyF':
+				if (!input.repeat) options.requestFullscreenToggle();
+				return true;
 		}
 
+		if (!youtube.isSelectedVideoLoaded()) return false;
 		if (input.code === 'Comma' || input.code === 'Period') {
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-
-			const direction = input.code === 'Period' ? 1 : -1;
-			return seekByCurrentPlayerTime(direction * FRAME_SEEK_SECONDS);
+			return stepFrame(input.code === 'Period' ? FRAME_SEEK_SECONDS : -FRAME_SEEK_SECONDS);
 		}
-
-		if (input.code === 'Space' || input.code === 'KeyK') {
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-			if (!input.repeat) togglePlayPause();
-			return true;
-		}
-
-		if (input.code === 'KeyM') {
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-			if (!input.repeat) toggleMute();
-			return true;
-		}
-
-		if (input.code === 'KeyF') {
-			if ('preventDefault' in input) {
-				input.preventDefault();
-				input.stopPropagation();
-			}
-			if (!input.repeat) options.requestFullscreenToggle();
-			return true;
-		}
-
-		return false;
+		if (!shouldApplyQueuedSeekHotkey(input)) return true;
+		const delta = input.code === 'KeyJ' || input.code === 'KeyL' ? TEN_SECOND_SEEK_SECONDS : getArrowSeekDelta(input);
+		return seekByDelta(input.code === 'KeyL' || input.code === 'ArrowRight' ? delta : -delta);
 	}
 
 	function onPlayerKeyDown(event: KeyboardEvent): void {
@@ -479,14 +281,11 @@ export function useReviewPlayerHotkeys(options: ReviewPlayerHotkeyOptions) {
 	});
 
 	return {
-		clampSeekTarget,
 		clearQueuedSeek,
 		handlePlayerHotkey,
 		onPlayerDoubleClick,
-		onPlayerTimeUpdate,
 		queuedSeekDeltaLabel,
 		queuedSeekDeltaSeconds,
 		queuedSeekDirectionClass,
-		togglePlayPause,
 	};
 }
