@@ -10,8 +10,9 @@ import fsp from 'fs/promises';
 import path from 'path';
 import validator from 'validator';
 import { fileURLToPath } from "node:url";
-import { CalculateHashForPath } from '@/main/fileDataUtility';
-import { FileManagementService, InstallFile } from '@/main/fileManagement';
+import { matchesInstallation } from '@/main/fileDataUtility';
+import { FileManagementService } from '@/main/fileManagement';
+import { getInstallDirectory } from '@/main/addonInstallation';
 import { getWoWPath, validateWoWPath } from '@/main/wowPathUtility';
 import mainWindowWrapper from '@/main/MainWindowWrapper';
 import store from '@/main/store';
@@ -149,7 +150,7 @@ if (isDev) {
 	// store.delete('WCL_REFRESH_TOKEN'); // Clear auth token on startup for testing
 }
 
-const fileManagementService = new FileManagementService(socket);
+const fileManagementService = new FileManagementService(socket, () => isQuiting || isSystemShutdown);
 
 const startupLoginItemSettings = app.getLoginItemSettings();
 log.info('Login item settings at startup:', startupLoginItemSettings);
@@ -590,9 +591,22 @@ async function startProcess() {
 
 let forceClose = false;
 let backupCloseDialogPending = false;
+let waitingForPublication = false;
 function shouldAppClose(): boolean {
 	if (isSystemShutdown) {
 		return true;
+	}
+
+	const pending = fileManagementService.pendingPublication;
+	if (pending) {
+		if (!waitingForPublication) {
+			waitingForPublication = true;
+			void pending.then(() => {
+				waitingForPublication = false;
+				if (isQuiting) app.quit();
+			});
+		}
+		return false;
 	}
 
 	if (backupService.IsBackupInProgress() && !forceClose) {
@@ -1262,7 +1276,7 @@ ipcMain.handle(IPC_EVENTS.LOGIN_SEND_CREDENTIALS, async (event, { username, pass
 });
 
 ipcMain.handle(IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE, (event, serverFile) => {
-	return shouldDownloadFile(serverFile);
+	return fileManagementService.readInstallationStatus(() => shouldDownloadFile(serverFile));
 });
 
 ipcMain.on(IPC_EVENTS.SOCKET_INITIATE_CONNECT, async () => {
@@ -1277,26 +1291,14 @@ ipcMain.on(IPC_EVENTS.SOCKET_INITIATE_CONNECT, async () => {
 	socket.connect();
 });
 
-/*
-data = {
-	fileName: 'example.zip',
-	relativePath: 'path/to/file/inside/wow/folder',
-	timestamp: 1633072800,
-	hash: 'abc123',
-	displayName: 'Example File',
-}
-*/
 ipcMain.on(IPC_EVENTS.UPDATER_DOWNLOAD_FILE, async (event, fileData) => {
 	try {
-		const zipPath = await fileManagementService.DownloadWithRetries(fileData);
-		try {
-			await InstallFile(fileData, zipPath);
-		} finally {
-			log.info('Removing zip file:', zipPath);
-			await fsp.rm(zipPath, { recursive: false });
-		}
+		await fileManagementService.downloadAndInstall(fileData);
 	} catch (error) {
-		log.info('Error requesting file:', error);
+		log.error('Download or installation failed:', error);
+		if (!event.sender.isDestroyed()) {
+			event.reply(IPC_EVENTS.UPDATER_FILE_ERROR_CALLBACK, fileData, error instanceof Error ? error.message : String(error));
+		}
 	}
 });
 
@@ -1469,7 +1471,8 @@ async function shouldDownloadFile(serverFile: FileData): Promise<[boolean, strin
 		return [false, DOWNLOAD_REASON_NO_PATH_SET];
 	}
 
-	const localFilePath = path.join(wowPath, serverFile.relativePath, serverFile.fileName.replace(/\.zip$/, ''));
+	const directory = await getInstallDirectory(wowPath, serverFile);
+	const localFilePath = path.join(directory, serverFile.fileName);
 	log.info(`Checking file: ${localFilePath}`);
 	// Check if the file exists
 	if (!fs.existsSync(localFilePath)) {
@@ -1478,13 +1481,11 @@ async function shouldDownloadFile(serverFile: FileData): Promise<[boolean, strin
 	}
 	const stats = fs.lstatSync(localFilePath);
 	if (stats.isSymbolicLink()) {
-		log.info(`File is a symbolic link: ${localFilePath}, should download`);
+		log.info(`Skipping symbolic link: ${localFilePath}`);
 		return [false, DOWNLOAD_REASON_SYMLINK];
 	}
 
-	const localFileHash = await CalculateHashForPath(localFilePath);
-	log.info(`Local File Hash: ${localFileHash}, Server File Hash: ${serverFile.hash}`);
-	const shouldDownload = localFileHash !== serverFile.hash;
+	const shouldDownload = !await matchesInstallation(wowPath, localFilePath, serverFile);
 	if (shouldDownload) {
 		return [shouldDownload, DOWNLOAD_REASON_UPDATE];
 	} else {

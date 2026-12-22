@@ -7,7 +7,6 @@ import store, { type CompanionTree } from './store';
 import { getInstallTarget } from '../fileDataIdentity';
 import { app } from 'electron';
 import fsp from 'fs/promises';
-import log from 'electron-log/main';
 import { randomUUID } from 'node:crypto';
 
 const TEMP_DIR = path.join(app.getPath('temp'), app.getName()); // Temporary directory for unzipped/zipped files
@@ -94,14 +93,6 @@ async function getHashAndSizeForPath(filePath: string): Promise<PathHashAndSize>
 		const fileBuffer = await fsp.readFile(filePath);
 		return { hash: crc32(fileBuffer).toString(16), totalBytes: fileBuffer.byteLength };
 	}
-}
-
-
-export async function CalculateHashForPath(filePath: string): Promise<string> {
-	const { hash } = await getHashAndSizeForPath(filePath);
-	log.info(`HASH CALCULATION: ${filePath} -> ${hash}`)
-
-	return hash;
 }
 
 // Keep the primary CRC used by existing clients. The package fingerprint also

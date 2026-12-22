@@ -72,6 +72,8 @@ export const IPC_EVENTS = {
 	UPDATER_DOWNLOAD_FILE: 'request-file',
 	UPDATER_FETCH_FILES_LIST: 'request-files-data',
 	UPDATER_GET_WOW_PATH: 'get-wow-path',
+	UPDATER_INSTALL_BUSY_GET: 'get-install-busy',
+	UPDATER_INSTALL_BUSY_CHANGED: 'install-busy-changed',
 	UPDATER_FILE_ERROR_CALLBACK: 'file-download-error',
 	UPDATER_NEW_FILE_CALLBACK: 'new-file',
 	UPDATER_FILE_NOT_FOUND_CALLBACK: 'file-not-found',
@@ -204,6 +206,7 @@ export const SOCKET_EVENTS = {
 	WCL_DEV_QUERY: 'wcl-dev-query',
 
 	UPDATER_DOWNLOAD_REQUEST: 'updater-download-request',
+	UPDATER_DOWNLOAD_ABORT: 'updater-download-abort',
 	UPDATER_DOWNLOAD_CHUNK: 'updater-download-chunk',
 	UPDATER_DOWNLOAD_COMPLETE: 'updater-download-complete',
 	UPDATER_DOWNLOAD_ERROR: 'updater-download-error',

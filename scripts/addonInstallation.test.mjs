@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
@@ -8,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ZipArchive } from 'archiver';
 import { createServer } from 'vite';
+import { createPinia } from 'pinia';
 
 const root = await fs.mkdtemp(path.join(tmpdir(), 'rg-install-tests-'));
 const messages = [];
@@ -47,13 +49,16 @@ after(async () => {
 	await fs.rm(root, { recursive: true, force: true });
 });
 const { installArchive, getInstallDirectory } = await vite.ssrLoadModule('/main/addonInstallation.ts');
+const { FileManagementService } = await vite.ssrLoadModule('/main/fileManagement.ts');
 const { inspectUpload, matchesInstallation } = await vite.ssrLoadModule('/main/fileDataUtility.ts');
+const { isSameFile } = await vite.ssrLoadModule('/fileDataIdentity.ts');
 
 async function packageInfo(zip) {
 	const directory = await fs.mkdtemp(path.join(root, 'inspect-'));
 	const metadata = await inspectUpload(zip, directory);
 	return { ...metadata, relativePath: 'AddOns', displayName: path.basename(zip), timestamp: (await fs.stat(zip)).mtimeMs / 1000 };
 }
+const { IPC_EVENTS, SOCKET_EVENTS } = await vite.ssrLoadModule('/events.ts');
 
 async function archive(directory, populate) {
 	const file = path.join(directory, 'package.zip');
@@ -151,6 +156,71 @@ test('a single Lua file is replaced only after ZIP integrity validation', async 
 	assert.equal(await matchesInstallation(wow, path.join(target, 'Example.lua'), fileData), true);
 });
 
+test('the updater allows manual retry after download failure and protects ineligible files', async t => {
+	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+	const { fileData } = await fixture();
+	const callbacks = new Map();
+	const sent = [];
+	let eligible = true;
+	globalThis.store = { get: async () => false };
+	globalThis.ipc = {
+		on: (channel, callback) => callbacks.set(channel, callback),
+		send: channel => sent.push(channel),
+		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [eligible, 'check'] : [],
+	};
+	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
+	const files = useUploadedFilesStore(createPinia());
+	await files.setFiles([fileData]);
+	await files.downloadFile(fileData);
+	assert.equal(files.getShouldDownload(fileData), false);
+	callbacks.get(IPC_EVENTS.UPDATER_FILE_ERROR_CALLBACK)(null, fileData, 'Offline');
+	assert.equal(files.getShouldDownload(fileData), true);
+	assert.equal(files.files[0].downloadError, 'Offline');
+	await files.downloadFile(fileData);
+	assert.equal(files.files[0].downloadError, undefined);
+	assert.deepEqual(sent, [IPC_EVENTS.UPDATER_DOWNLOAD_FILE, IPC_EVENTS.UPDATER_DOWNLOAD_FILE]);
+	eligible = false;
+	await files.setFiles([fileData]);
+	callbacks.get(IPC_EVENTS.UPDATER_FILE_ERROR_CALLBACK)(null, fileData, 'Late error');
+	assert.equal(files.getShouldDownload(fileData), false);
+});
+
+test('auto-update chooses the newest version per install path and respects manual selection', async t => {
+	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+	const { fileData } = await fixture();
+	const older = { ...fileData, timestamp: 1 };
+	const newer = { ...fileData, timestamp: 2, hash: 'latest', relativePath: './addons/' };
+	const other = { ...older, relativePath: 'Other' };
+	const sent = [];
+	const callbacks = new Map();
+	let installed;
+	globalThis.store = { get: async () => true };
+	globalThis.ipc = {
+		on: (channel, callback) => callbacks.set(channel, callback),
+		send: (channel, file) => sent.push(file.hash),
+		invoke: async (channel, file) => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE
+			? [file.hash !== installed, 'check'] : [],
+	};
+	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
+	const files = useUploadedFilesStore(createPinia());
+	await files.setFiles([newer, older, other]);
+	assert.deepEqual(sent, [newer.hash, other.hash]);
+	const complete = callbacks.get(IPC_EVENTS.UPDATER_FILE_DOWNLOADED_CALLBACK);
+	installed = newer.hash;
+	await complete(null, newer);
+	assert.equal(files.getShouldDownload(older), true);
+	assert.equal(files.getShouldDownload(newer), false);
+	await files.downloadFile(older);
+	installed = older.hash;
+	await complete(null, older);
+	assert.equal(files.getShouldDownload(older), false);
+	assert.equal(files.getShouldDownload(newer), true);
+	assert.deepEqual(sent, [newer.hash, other.hash, older.hash]);
+	// A retirement that overtook publication must re-enable auto-update.
+	await complete(null, older, true);
+	assert.deepEqual(sent, [newer.hash, other.hash, older.hash, newer.hash]);
+});
+
 test('failure during companion update rolls back all folders', async t => {
 	const { wow, target, fileData, zip, read } = await fixture();
 	const rename = fs.rename;
@@ -181,3 +251,296 @@ test('upload inspection and installation reject links and ambiguous file names',
 	await assert.rejects(getInstallDirectory(wow, { ...fileData, fileName: '..' }));
 	assert.equal(await read('Addon/old.lua'), 'old');
 });
+
+test('a slower download cannot overwrite a newer request for the same target', async () => {
+	const { wow, fileData, zip, read } = await fixture();
+	host.wow = wow;
+	const older = await fs.readFile(zip);
+	const latestZip = await archive(wow, zip => zip.append('latest', { name: 'Addon/main.lua' }));
+	const newer = await packageInfo(latestZip);
+	const latest = await fs.readFile(latestZip);
+	const started = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	host.fetch = async url => {
+		if (!new URL(url).pathname.endsWith(fileData.hash)) return new Response(latest);
+		started.resolve();
+		return response.promise;
+	};
+	messages.length = 0;
+	const service = new FileManagementService(new EventEmitter());
+	const pending = service.downloadAndInstall(fileData);
+	await started.promise;
+	await service.downloadAndInstall({ ...newer, relativePath: './AddOns/', displayName: 'latest.zip' });
+	assert.equal(await read('Addon/main.lua'), 'latest');
+	messages.length = 0;
+	response.resolve(new Response(older));
+	await pending;
+	assert.equal(await read('Addon/main.lua'), 'latest');
+	assert.equal(await read('Plugin/plugin.lua'), 'old plugin');
+	assert.deepEqual(messages, [[IPC_EVENTS.UPDATER_INSTALL_BUSY_CHANGED, false]]);
+});
+
+test('a delayed WoW folder lookup cannot resurrect an obsolete request', async () => {
+	const { wow, fileData, zip, read } = await fixture();
+	const lookup = Promise.withResolvers();
+	const service = new FileManagementService(new EventEmitter());
+	host.wow = lookup.promise;
+	const requested = [];
+	host.fetch = async url => {
+		requested.push(url);
+		return new Response(await fs.readFile(zip));
+	};
+	const earlier = service.downloadAndInstall({ ...fileData, hash: 'obsolete' });
+	host.wow = wow;
+	await service.downloadAndInstall(fileData);
+	lookup.resolve(wow);
+	await earlier;
+	assert.equal(requested.length, 1);
+	assert.equal(await read('Addon/main.lua'), 'new');
+});
+
+test('switching game folders allows the same download and discards its previous result', async () => {
+	const previous = await fixture();
+	const current = await fixture();
+	const data = await fs.readFile(previous.zip);
+	const started = Promise.withResolvers();
+	const response = Promise.withResolvers();
+	let requests = 0;
+	host.fetch = async () => {
+		if (++requests > 1) return new Response(data);
+		started.resolve();
+		return response.promise;
+	};
+	host.wow = previous.wow;
+	const service = new FileManagementService(new EventEmitter());
+	const pending = service.downloadAndInstall(previous.fileData);
+	await started.promise;
+	await service.downloadAndInstall(previous.fileData);
+	assert.equal(requests, 1);
+	host.wow = current.wow;
+	await service.downloadAndInstall(previous.fileData);
+	response.resolve(new Response(data));
+	await pending;
+	assert.equal(requests, 2);
+	assert.equal(await previous.read('Addon/old.lua'), 'old');
+	assert.equal(await current.read('Addon/main.lua'), 'new');
+});
+
+test('a replacement event removes older rows before a delayed deletion and keeps sibling add-ons', async t => {
+	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+	const { fileData } = await fixture();
+	const sibling = { ...fileData, fileName: 'Sibling' };
+	const replacement = { ...fileData, fileName: 'ADDON', relativePath: './addons/', timestamp: 1, hash: 'other' };
+	const callbacks = new Map();
+	globalThis.store = { get: async () => false };
+	globalThis.ipc = {
+		on: (channel, callback) => callbacks.set(channel, callback),
+		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [true, 'update'] : [],
+	};
+	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
+	const files = useUploadedFilesStore(createPinia());
+	await files.setFiles([fileData, sibling]);
+	await callbacks.get(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK)(null, replacement);
+	assert.deepEqual(files.files.map(f => f.fileName), ['Sibling', 'ADDON']);
+	callbacks.get(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK)(null, fileData);
+	await callbacks.get(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK)(null, { ...replacement, publicationId: 'rollback' });
+	callbacks.get(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK)(null, { ...replacement, publicationId: 'before' });
+	assert.deepEqual(files.files.map(f => f.fileName), ['Sibling', 'ADDON']);
+	assert.equal(files.files[1].publicationId, 'rollback');
+});
+
+test('multi-root packages track companion-only changes', async () => {
+	const { wow, target, zip, fileData } = await fixture();
+	const bytes = await fs.readFile(zip);
+	const newZip = await archive(wow, z => {
+		z.append('new', { name: 'Addon/main.lua' });
+		z.append('changed', { name: 'Plugin/plugin.lua' });
+	});
+	const next = await packageInfo(newZip);
+	assert.equal(next.hash, fileData.hash);
+	assert.equal(isSameFile(next, fileData), false);
+	await assert.rejects(installArchive(wow, fileData, newZip), /does not match/);
+	host.wow = wow;
+	host.fetch = async () => new Response(bytes);
+	await new FileManagementService(new EventEmitter()).downloadAndInstall(fileData);
+	const location = path.join(target, 'Addon');
+	assert.equal(await matchesInstallation(wow, location, fileData), true);
+	assert.equal(await matchesInstallation(wow, location, next), false);
+	assert.equal(await matchesInstallation(wow, location, { ...next, packageHash: undefined }), true);
+	await fs.writeFile(path.join(location, 'main.lua'), 'local edits');
+	assert.equal(await matchesInstallation(wow, location, fileData), false);
+});
+
+test('an interrupted scan and a scan during rollback see the restored installation', async t => {
+	const { wow, fileData, zip, read } = await fixture();
+	host.wow = wow;
+	host.fetch = async () => new Response(await fs.readFile(zip));
+	const service = new FileManagementService(new EventEmitter());
+	const opening = Promise.withResolvers();
+	const restoring = Promise.withResolvers();
+	const resume = Promise.withResolvers();
+	const rename = fs.rename;
+	t.mock.method(fs, 'rename', async (from, to) => {
+		if (from.endsWith(path.join('incoming', 'Addon'))) throw new Error('Busy');
+		if (from.endsWith('previous-0')) {
+			restoring.resolve();
+			await resume.promise;
+		}
+		await rename(from, to);
+	});
+	let scans = 0;
+	const check = async () => {
+		if (++scans === 1) await opening.promise;
+		return read('Addon/old.lua');
+	};
+	const before = service.readInstallationStatus(check);
+	const pending = assert.rejects(service.downloadAndInstall(fileData), /Busy/);
+	await restoring.promise;
+	const during = service.readInstallationStatus(check);
+	opening.reject(new Error('Folder moved'));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(scans, 1);
+	assert.ok(service.pendingPublication);
+	resume.resolve();
+	await pending;
+	assert.deepEqual(await Promise.all([before, during]), ['old', 'old']);
+	await assert.rejects(service.readInstallationStatus(() => read('Addon/missing.lua')), /ENOENT/);
+});
+
+test('retirement during live moves holds the exit guard and reports the changed destination', async t => {
+	const { wow, fileData, zip, read } = await fixture();
+	host.wow = wow;
+	host.fetch = async () => new Response(await fs.readFile(zip));
+	let closing = false;
+	const service = new FileManagementService(new EventEmitter(), () => closing);
+	const rename = fs.rename;
+	const moving = Promise.withResolvers();
+	const resume = Promise.withResolvers();
+	t.mock.method(fs, 'rename', async (from, to) => {
+		await rename(from, to);
+		moving.resolve();
+		await resume.promise;
+	});
+	messages.length = 0;
+	const pending = service.downloadAndInstall(fileData);
+	await moving.promise;
+	const guard = service.pendingPublication;
+	assert.ok(guard);
+	closing = true;
+	service.reconcileCatalog([]);
+	resume.resolve();
+	await guard;
+	assert.equal(await read('Addon/main.lua'), 'new');
+	assert.equal(await read('Plugin/plugin.lua'), 'new plugin');
+	assert.equal(service.pendingPublication, null);
+	assert.deepEqual(messages.find(([event]) => event === IPC_EVENTS.UPDATER_FILE_DOWNLOADED_CALLBACK),
+		[IPC_EVENTS.UPDATER_FILE_DOWNLOADED_CALLBACK, fileData, true]);
+	await pending;
+});
+
+test('changing the game folder during extraction stops publication without a replacement request', async t => {
+	const { wow, fileData, zip, read, target } = await fixture();
+	const next = await fixture();
+	host.wow = wow;
+	host.fetch = async () => new Response(await fs.readFile(zip));
+	const readFile = fs.readFile;
+	t.mock.method(fs, 'readFile', async (name, ...args) => {
+		if (String(name).endsWith(path.join('Addon', 'main.lua'))) host.wow = next.wow;
+		return readFile(name, ...args);
+	});
+	await new FileManagementService(new EventEmitter()).downloadAndInstall(fileData);
+	assert.equal(host.wow, next.wow);
+	assert.equal(await read('Addon/old.lua'), 'old');
+	assert.deepEqual(await fs.readdir(target), ['Addon', 'Plugin']);
+});
+
+test('local publication failures and unsafe ZIPs never try a second transport', async t => {
+	const { wow, zip, fileData, read } = await fixture();
+	host.wow = wow;
+	const socket = new EventEmitter();
+	socket.connected = true;
+	let requests = 0;
+	socket.timeout = () => { requests++; return socket; };
+	host.fetch = async () => new Response(await fs.readFile(zip));
+	const service = new FileManagementService(socket);
+	const rename = t.mock.method(fs, 'rename', async () => { throw new Error('Busy'); });
+	await assert.rejects(service.downloadAndInstall(fileData), /Busy/);
+	rename.mock.restore();
+	await archive(wow, zip => zip.symlink('Addon/link', 'main.lua'));
+	await assert.rejects(service.downloadAndInstall(fileData), /symbolic link/);
+	assert.equal(requests, 0);
+	assert.equal(await read('Addon/old.lua'), 'old');
+});
+
+for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated', 'invalid zip', 'corrupt directory', 'wrong content']) {
+	test('download fallback and cleanup, ' + route, async () => {
+		const { wow, fileData, zip, read } = await fixture();
+		const data = await fs.readFile(zip);
+		const wrong = route === 'wrong content'
+			? await fs.readFile(await archive(wow, zip => zip.append('wrong', { name: 'Addon/main.lua' })))
+			: null;
+		const order = [];
+		messages.length = 0;
+		host.wow = wow;
+		host.fetch = async (url, options) => {
+			const direct = url.startsWith('https://updater.invalid/');
+			if (direct) {
+				assert.equal(new URL(url).searchParams.get('relativePath'), fileData.relativePath);
+				assert.equal(new URL(url).searchParams.get('fileName'), fileData.fileName);
+				assert.equal(new URL(url).searchParams.get('packageHash'), fileData.packageHash);
+			}
+			order.push(direct ? 'direct' : 'signed');
+			assert.equal(options.headers.Authorization, direct ? 'Bearer test-only' : undefined);
+			if (direct && route === 'invalid zip') return new Response('Maintenance', { status: 200 });
+			if (direct && route === 'corrupt directory') {
+				const damaged = Buffer.from(data);
+				const offset = damaged.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+				assert.ok(offset > 0);
+				damaged[offset] = 0;
+				return new Response(damaged);
+			}
+			if (wrong) return new Response(wrong);
+			if (direct && route !== 'direct') throw new Error('Offline');
+			if (!direct && !['signed', 'invalid zip', 'corrupt directory'].includes(route)) return new Response('Not available', { status: 503 });
+			return new Response(data, { headers: { 'content-length': String(data.length) } });
+		};
+		const socket = new EventEmitter();
+		socket.connected = true;
+		socket.timeout = () => socket;
+		socket.emitWithAck = async (channel, requested) => {
+			assert.equal(channel, 'request-download-url');
+			assert.equal(requested.displayName, fileData.displayName);
+			order.push('request link');
+			return route === 'signing failed'
+				? { error: 'Failed to get signed URL' }
+				: { signedURL: 'https://storage.invalid/file' };
+		};
+		socket.on(SOCKET_EVENTS.UPDATER_DOWNLOAD_REQUEST, ({ requestId }) => {
+			order.push('socket');
+			const totalSize = data.length;
+			socket.emit(SOCKET_EVENTS.UPDATER_DOWNLOAD_CHUNK, { requestId: 'other', chunk: data, totalSize });
+			socket.emit(SOCKET_EVENTS.UPDATER_DOWNLOAD_CHUNK, {
+				requestId, chunk: route === 'truncated' ? data.subarray(0, 5) : data, totalSize,
+			});
+			socket.emit(SOCKET_EVENTS.UPDATER_DOWNLOAD_COMPLETE, { requestId, totalSize });
+		});
+		const service = new FileManagementService(socket);
+		const result = service.downloadAndInstall(fileData);
+		if (route === 'truncated') {
+			await assert.rejects(result, /Incomplete socket/);
+			assert.equal(await read('Addon/old.lua'), 'old');
+		} else {
+			await result;
+			assert.equal(await read('Addon/main.lua'), 'new');
+		}
+		const expected = ['direct'];
+		if (route !== 'direct') {
+			expected.push('request link');
+			if (route !== 'signing failed') expected.push('signed');
+			if (!['signed', 'invalid zip', 'corrupt directory'].includes(route)) expected.push('socket');
+		}
+		assert.deepEqual(order, expected);
+		assert.equal(messages.filter(([event]) => event === IPC_EVENTS.UPDATER_FILE_DOWNLOADED_CALLBACK).length, route === 'truncated' ? 0 : 1);
+		assert.deepEqual(socket.eventNames(), [SOCKET_EVENTS.UPDATER_DOWNLOAD_REQUEST]);
+	});
+}

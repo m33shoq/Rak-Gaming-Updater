@@ -75,7 +75,7 @@ async function RefreshFiles() {
 			<ScrollFrame height="375">
 				<template #default>
 					<div v-for="fileData in uploadedFilesStore.getFiles"
-					:key="fileData.displayName + fileData.hash + fileData.relativePath + fileData.timestamp" :fileData
+					:key="fileData.publicationId ?? (fileData.displayName + fileData.hash + fileData.relativePath + fileData.timestamp)" :fileData
 					class="line-item dark:bg-dark4 bg-light4">
 					<div class="line-item-element flex flex-col items-start">
 						<span class="scroll-list-item-main-text">
