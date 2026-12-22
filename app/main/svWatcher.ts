@@ -215,10 +215,36 @@ async function updateWatchers() {
 		const wowPath = await getWoWPath();
 		if (!wowPath || generation !== watcherGeneration) return;
 
-		const accountsPath = path.join(wowPath, '_retail_', 'WTF', 'Account');
-		if (!fs.existsSync(accountsPath)) {
-			log.warn('WTF/Account directory does not exist:', accountsPath);
-			return;
+		// A failed FSWatcher is permanently closed. Rebuild once through the same
+		// debounce used for folder changes, without polling healthy directories.
+		function watchDirectory(directory: string, listener: fs.WatchListener<string>) {
+			const watcher = fs.watch(directory, listener);
+			watcher.on('error', error => {
+				if (generation !== watcherGeneration) return;
+				log.error('SavedVariables watcher failed:', directory, error);
+				scheduleWatcherRefresh();
+			});
+			activeWatchers.push(watcher);
+		}
+
+		function watchChildFolder(parent: string, child: string) {
+			watchDirectory(parent, (eventType, filename) => {
+				if (generation !== watcherGeneration || eventType !== 'rename') return;
+				if (!filename || filename.toLowerCase() === child.toLowerCase()) scheduleWatcherRefresh();
+			});
+		}
+
+		// A new installation may not have an Account folder until the first login.
+		// Wait on the closest existing parent, then recheck to cover creation races.
+		let accountsPath = wowPath;
+		for (const child of ['_retail_', 'WTF', 'Account']) {
+			const next = path.join(accountsPath, child);
+			if (!fs.existsSync(next)) {
+				watchChildFolder(accountsPath, child);
+				if (fs.existsSync(next)) scheduleWatcherRefresh();
+				return;
+			}
+			accountsPath = next;
 		}
 
 		const addonByFileName = new Map<string, string>(
@@ -230,13 +256,9 @@ async function updateWatchers() {
 
 		// Account folders are created infrequently. Watching their parent catches
 		// newly-created WoW accounts without requiring a background poll.
-		const accountsWatcher = fs.watch(accountsPath, (eventType) => {
-			if (eventType === 'rename') scheduleWatcherRefresh();
+		watchDirectory(accountsPath, eventType => {
+			if (generation === watcherGeneration && eventType === 'rename') scheduleWatcherRefresh();
 		});
-		accountsWatcher.on('error', error => {
-			log.error('WTF/Account watcher error:', accountsPath, error);
-		});
-		activeWatchers.push(accountsWatcher);
 
 		const accountDirs = fs.readdirSync(accountsPath, { withFileTypes: true })
 			.filter(dirent => dirent.isDirectory() && dirent.name !== 'SavedVariables')
@@ -253,36 +275,20 @@ async function updateWatchers() {
 			if (generation !== watcherGeneration) return;
 
 			const svPath = path.join(accountDir, 'SavedVariables');
+			// On Windows a renamed folder can silently leave the watcher on the old
+			// directory. Its parent is the reliable source of replacement events.
+			try {
+				watchChildFolder(accountDir, 'SavedVariables');
+			} catch (error) {
+				log.warn('Failed to watch WoW account directory:', accountDir, error);
+			}
 			if (!fs.existsSync(svPath)) {
-				log.debug('SavedVariables directory does not exist:', svPath);
-				try {
-					const watcher = fs.watch(accountDir, (eventType, filename) => {
-						if (
-							generation !== watcherGeneration ||
-							eventType !== 'rename'
-						) return;
-
-						if (
-							!filename ||
-							path.basename(String(filename)).toLowerCase() === 'savedvariables'
-						) {
-							scheduleWatcherRefresh();
-						}
-					});
-					watcher.on('error', error => {
-						log.error('WoW account directory watcher error:', accountDir, error);
-					});
-					activeWatchers.push(watcher);
-					pendingDirectories++;
-				} catch (error) {
-					log.warn('Failed to watch WoW account directory:', accountDir, error);
-				}
+				pendingDirectories++;
 				continue;
 			}
 
-			let watcher: fs.FSWatcher;
 			try {
-				watcher = fs.watch(svPath, (eventType, filename) => {
+				watchDirectory(svPath, (eventType, filename) => {
 					if (generation !== watcherGeneration) return;
 
 					if (!filename) {
@@ -311,10 +317,6 @@ async function updateWatchers() {
 				log.warn('Failed to watch SavedVariables directory:', svPath, error);
 				continue;
 			}
-			watcher.on('error', error => {
-				log.error('SavedVariables directory watcher error:', svPath, error);
-			});
-			activeWatchers.push(watcher);
 			watchedDirectories++;
 
 			for (const addonName of Object.keys(registeredCallbacks)) {

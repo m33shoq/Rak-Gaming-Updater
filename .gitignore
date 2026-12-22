@@ -10,6 +10,7 @@ scripts/*
 !scripts/reviewReports.test.mjs
 !scripts/run-wcl-query.mjs
 !scripts/reviewVideoSelection.test.mjs
+!scripts/svWatcher.test.mjs
 !scripts/timelineWindow.test.mjs
 !scripts/reviewBossCastActions.test.mjs
 !scripts/wclReportUrl.test.mjs
