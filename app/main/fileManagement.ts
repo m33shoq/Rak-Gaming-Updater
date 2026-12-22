@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import log from 'electron-log/main';
 import { nanoid } from 'nanoid';
 import type { Socket } from 'socket.io-client';
-import { IPC_EVENTS, SOCKET_EVENTS } from '../events';
+import { IPC_EVENTS, SOCKET_EVENTS, type AddonInstallProgress } from '../events';
 import { getInstallTarget, isSameFile } from '../fileDataIdentity';
 import { ArchiveIntegrityError } from './zipHandler';
 import { getInstallDirectory, installArchive } from './addonInstallation';
@@ -22,9 +22,14 @@ const DOWNLOAD_TIMEOUT_MS = 30_000;
 
 type DownloadProgress = (size: number, total: number) => void;
 
-function reportProgress(file: FileData, size: number, total: number) {
-	const percent = total > 0 ? Math.min(100, Math.floor(size / total * 100)) : 0;
-	mainWindowWrapper.webContents?.send(IPC_EVENTS.UPDATER_FILE_CHUNK_RECEIVED_CALLBACK, file, percent);
+type ReportProgress = (progress: AddonInstallProgress) => void;
+
+// Mark failures at the transport boundary. Disk errors, HTTP rejections,
+// invalid archives and failed live moves must never become reconnect work.
+export class DownloadInterruptedError extends Error {}
+
+function interrupted(error: unknown): never {
+	throw new DownloadInterruptedError(error instanceof Error ? error.message : String(error), { cause: error });
 }
 
 async function downloadHttp(file: FileData, output: string, progress: DownloadProgress, signedURL?: string) {
@@ -38,7 +43,7 @@ async function downloadHttp(file: FileData, output: string, progress: DownloadPr
 			headers: signedURL ? {} : { Authorization: `Bearer ${store.get('authToken')}` },
 			credentials: 'omit',
 			signal: controller.signal,
-		});
+		}).catch(interrupted);
 		if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status})`);
 		const length = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length'));
 		let size = 0;
@@ -48,8 +53,18 @@ async function downloadHttp(file: FileData, output: string, progress: DownloadPr
 			size += chunk.byteLength;
 			progress(size, length);
 		});
-		await pipeline(input, fs.createWriteStream(output), { signal: controller.signal });
-		if (!size || (length && length !== size)) throw new Error('Incomplete HTTP download');
+		// pipeline propagates either side's error to the other. Record whether
+		// the response failed first so a disk write failure stays local.
+		const destination = fs.createWriteStream(output);
+		let networkFailure = false;
+		input.once('error', () => { networkFailure = !destination.errored; });
+		try {
+			await pipeline(input, destination, { signal: controller.signal });
+		} catch (error) {
+			if (controller.signal.aborted || networkFailure) interrupted(error);
+			throw error;
+		}
+		if (!size || (length && length !== size)) throw new DownloadInterruptedError('Incomplete HTTP download');
 	} finally {
 		clearTimeout(timeout);
 		controller.abort();
@@ -62,7 +77,6 @@ export class FileManagementService {
 	private resolving = new Map<string, { file: FileData }>();
 	private active = new Map<string, { file: FileData; wowPath: string }>();
 
-	private catalog?: readonly FileData[];
 	private publication: Promise<void> | null = null;
 	private installRevision = 0;
 
@@ -87,20 +101,13 @@ export class FileManagementService {
 		}
 	}
 
-	reconcileCatalog(files: readonly FileData[]) {
-		this.catalog = files;
-		for (const { file } of [...this.resolving.values(), ...this.active.values()]) {
-			if (!files.some(current => isSameFile(current, file))) this.retireFile(file);
-		}
-	}
-
 	private async downloadSocket(file: FileData, output: string, progress: DownloadProgress) {
 		const requestId = nanoid();
 		const stream = new PassThrough();
 		let size = 0;
 		let total = 0;
-		const timeout = setTimeout(() => stream.destroy(new Error('Socket download timed out')), DOWNLOAD_TIMEOUT_MS);
-		const onDisconnect = () => stream.destroy(new Error('Socket disconnected during download'));
+		const timeout = setTimeout(() => stream.destroy(new DownloadInterruptedError('Socket download timed out')), DOWNLOAD_TIMEOUT_MS);
+		const onDisconnect = () => stream.destroy(new DownloadInterruptedError('Socket disconnected during download'));
 		const onError = (message: { requestId: string; error: string }) => {
 			if (message.requestId === requestId) stream.destroy(new Error(message.error));
 		};
@@ -121,7 +128,7 @@ export class FileManagementService {
 		const onComplete = (message: { requestId: string; totalSize: number }) => {
 			if (message.requestId !== requestId) return;
 			total = message.totalSize ?? total;
-			if (!size || (total && size !== total)) stream.destroy(new Error('Incomplete socket download'));
+			if (!size || (total && size !== total)) stream.destroy(new DownloadInterruptedError('Incomplete socket download'));
 			else stream.end();
 		};
 
@@ -146,7 +153,7 @@ export class FileManagementService {
 	}
 
 	private async downloadFromStorage(file: FileData, output: string, progress: DownloadProgress) {
-		const { signedURL } = await this.socket.timeout(DOWNLOAD_TIMEOUT_MS).emitWithAck('request-download-url', file);
+		const { signedURL } = await this.socket.timeout(DOWNLOAD_TIMEOUT_MS).emitWithAck('request-download-url', file).catch(interrupted);
 		if (!signedURL || new URL(signedURL).protocol !== 'https:') throw new Error('Storage link unavailable');
 		await downloadHttp(file, output, progress, signedURL);
 	}
@@ -160,11 +167,11 @@ export class FileManagementService {
 		if (contents && !contents.isDestroyed()) contents.send(IPC_EVENTS.UPDATER_INSTALL_BUSY_CHANGED, this.isBusy);
 	}
 
-	async downloadAndInstall(file: FileData) {
+	async downloadAndInstall(file: FileData, report?: ReportProgress) {
 		this.pendingDownloads++;
 		try {
 			if (this.pendingDownloads === 1) this.notifyBusyChanged();
-			await this.runDownload(file);
+			return await this.runDownload(file, report);
 		} finally {
 			this.pendingDownloads--;
 			if (!this.isBusy) this.notifyBusyChanged();
@@ -181,8 +188,8 @@ export class FileManagementService {
 		if (job && isSameFile(job.file, file)) this.active.delete(target);
 	}
 
-	private async runDownload(file: FileData) {
-		if (this.isClosing() || (this.catalog && !this.catalog.some(current => isSameFile(current, file)))) return;
+	private async runDownload(file: FileData, report?: ReportProgress) {
+		if (this.isClosing()) return;
 		// Registry lookups may finish out of order. Only the latest request can
 		// start a download, even if it has already finished by the time an older lookup returns.
 		const target = getInstallTarget(file);
@@ -203,8 +210,13 @@ export class FileManagementService {
 		this.active.set(target, job);
 		const isCurrent = () => this.active.get(target) === job;
 		const canPublish = async () => (await getWoWPath()) === wowPath && isCurrent() && !this.isClosing();
+		let lastPercent: number | null = null;
 		const progress: DownloadProgress = (size, total) => {
-			if (isCurrent()) reportProgress(file, size, total);
+			if (!isCurrent() || !total) return;
+			const percent = Math.min(100, Math.floor(size / total * 100));
+			if (percent === lastPercent) return;
+			lastPercent = percent;
+			report?.({ status: 'downloading', percent });
 		};
 		const output = path.join(tmpdir(), `rg-download-${nanoid()}.zip`);
 		const sources = [
@@ -218,33 +230,34 @@ export class FileManagementService {
 				if (!isCurrent()) return;
 				let downloaded = false;
 				try {
+					if (index > 0) {
+						lastPercent = null;
+						report?.({ status: 'downloading', percent: null });
+					}
 					await download();
 					downloaded = true;
 					if (!isCurrent()) return;
-					progress(1, 1);
+					report?.({ status: 'queued' });
 					// Packages can share companion folders. Only serialize the install,
 					// so a corrupt archive never holds the queue during its next fetch.
 					const install = this.installing.then(async () => {
 						if (!await canPublish()) return;
 						try {
-							const committed = await installArchive(wowPath, file, output, async () => {
+							report?.({ status: 'installing' });
+							return await installArchive(wowPath, file, output, async () => {
 								if (!await canPublish()) return false;
 								// Only the live rename/rollback section must block normal exit.
 								this.installRevision++;
 								this.publication = finished;
 								return true;
 							});
-							if (!committed) return;
-							// The destination changed even if this version was retired mid-rename.
-							mainWindowWrapper.webContents?.send(IPC_EVENTS.UPDATER_FILE_DOWNLOADED_CALLBACK, file, !isCurrent());
 						} finally {
 							this.publication = null;
 						}
 					});
 					const finished = install.then(() => {}, () => {});
 					this.installing = finished;
-					await install;
-					return;
+					return await install;
 				} catch (error) {
 					if (downloaded && !(error instanceof ArchiveIntegrityError)) throw error;
 					if (!await canPublish()) return;

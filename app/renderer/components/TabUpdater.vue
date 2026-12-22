@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import log from 'electron-log/renderer';
-
-import { ref, watch } from 'vue';
+import { ref } from 'vue';
 
 import TabContent from '@/renderer/components/TabContent.vue';
 import UIButton from '@/renderer/components/Button.vue';
@@ -18,22 +16,17 @@ const uploadedFilesStore = useUploadedFilesStore();
 
 const { wowPath, selectPath, installBusy } = useWoWPath();
 
-watch(wowPath, (newPath) => {
-	uploadedFilesStore.checkDownLoadStatusForAll();
-});
-
-const autoUpdate = getElectronStoreRef('autoUpdate', false)
+const autoUpdate = getElectronStoreRef('autoUpdate', false);
 
 const fileRequestCooldown = ref(false);
 
-function RefreshFiles() {
+function refreshFiles() {
 	fileRequestCooldown.value = true;
 	setTimeout(() => {
 		fileRequestCooldown.value = false;
-	}, 5000); // Cooldown for 5 second
+	}, 5000);
 
-	log.info('Refreshing files...');
-	uploadedFilesStore.fetchFiles()
+	uploadedFilesStore.fetchFiles();
 }
 
 </script>
@@ -55,7 +48,7 @@ function RefreshFiles() {
 			</div>
 			<div class="flex justify-between items-center gap-2">
 				<Checkbox :label="$t('updater.autoupdate')" v-model="autoUpdate"/>
-				<UIButton :title="$t('updater.refresh')" @click="RefreshFiles" :disabled="fileRequestCooldown">
+				<UIButton :title="$t('updater.refresh')" @click="refreshFiles" :disabled="fileRequestCooldown">
 					<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="size-6 inline-block">
 						<path
 							fill-rule="evenodd"
@@ -68,7 +61,7 @@ function RefreshFiles() {
 				</UIButton>
 			</div>
 		</div>
-		<template v-if="!uploadedFilesStore.getFiles.length">
+		<template v-if="!uploadedFilesStore.entries.length">
 			<div class="flex items-center justify-center h-50 dark:text-gray-300 text-gray-500">
 				<span class="text-5xl font-bold text-center">
 					{{ $t('updater.nouploadedfiles') }}
@@ -78,28 +71,24 @@ function RefreshFiles() {
 		<template v-else>
 			<ScrollFrame height="375">
 				<template #default>
-					<div v-for="fileData in uploadedFilesStore.getFiles"
-					:key="fileData.publicationId ?? (fileData.displayName + fileData.hash + fileData.relativePath + fileData.timestamp)" :fileData
-					class="line-item dark:bg-dark4 bg-light4">
-					<div class="line-item-element flex flex-col items-start">
-						<span class="scroll-list-item-main-text">
-							{{ fileData.displayName }}
+					<div v-for="{ file, state } in uploadedFilesStore.entries"
+						:key="file.publicationId ?? (file.displayName + file.hash + file.relativePath + file.timestamp)"
+						class="line-item dark:bg-dark4 bg-light4">
+						<div class="line-item-element flex flex-col items-start">
+							<span class="scroll-list-item-main-text">
+								{{ file.displayName }}
+							</span>
+							<span class="scroll-list-item-secondary-text text-sm font-normal text-slate-600 dark:text-zinc-400">
+								{{ file.relativePath }}
+							</span>
+						</div>
+						<span class="line-item-element">
+							{{ file.timestamp ? new Date(file.timestamp * 1000).toLocaleString() : 'Unknown' }}
 						</span>
-						<span class="scroll-list-item-secondary-text text-sm font-normal text-slate-600 dark:text-zinc-400">
-							{{ fileData.relativePath }}
-						</span>
-					</div>
-					<span class="line-item-element">
-						{{ fileData.timestamp ? new Date(fileData.timestamp * 1000).toLocaleString() : 'Unknown' }}
-					</span>
-					<UIButton class="line-item-element w-54 justify-center-safe h-7/10"
-						:label="$t(uploadedFilesStore.getDownloadStatusText(fileData),
-							{
-								percent: fileData.percentDownloaded || 0,
-								error: fileData.downloadError
-							})"
-						@click="uploadedFilesStore.downloadFile(fileData)"
-						:disabled="!uploadedFilesStore.getShouldDownload(fileData)"
+						<UIButton class="line-item-element w-54 justify-center-safe h-7/10"
+							:label="$t('downloadreason.' + (state.status === 'downloading' && state.percent === null ? 'receiving' : state.status), state)"
+							@click="uploadedFilesStore.downloadFile(file)"
+							:disabled="!state.canInstall"
 						/>
 					</div>
 				</template>
@@ -107,7 +96,3 @@ function RefreshFiles() {
 		</template>
 	</TabContent>
 </template>
-
-<style scoped>
-
-</style>

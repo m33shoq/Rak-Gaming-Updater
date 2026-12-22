@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import log from 'electron-log/main';
-import { inspectPackage, recordInstall } from './fileDataUtility';
+import { inspectPackage, matchesInstallation, recordInstall } from './fileDataUtility';
 import { ArchiveIntegrityError, assertSafeFileName, unzipFile } from './zipHandler';
 
 async function statIfPresent(file: string) {
@@ -28,6 +28,16 @@ export async function getInstallDirectory(wowPath: string, { relativePath, fileN
 		if (stat && !stat.isDirectory()) throw new Error(`Invalid install directory: ${directory}`);
 	}
 	return directory;
+}
+
+export async function checkInstalledAddon(wowPath: string | null, file: FileData) {
+	if (!wowPath) return 'nopathset';
+	const directory = await getInstallDirectory(wowPath, file);
+	const localPath = path.join(directory, file.fileName);
+	const stat = await statIfPresent(localPath);
+	if (!stat) return 'install';
+	if (stat.isSymbolicLink()) return 'symlink';
+	return await matchesInstallation(wowPath, localPath, file) ? 'uptodate' : 'update';
 }
 
 export async function installArchive(

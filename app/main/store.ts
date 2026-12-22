@@ -8,7 +8,7 @@ export interface StoreSchema {
   updatePath: string | null;
   installedPackages?: Record<string, string | { packageHash: string; companions: CompanionTree }>;
   relativePath: string | null;
-  autoupdate: boolean;
+  autoUpdate: boolean;
   startWithWindows: boolean;
   startMinimized: boolean;
   quitOnClose: boolean;
@@ -44,7 +44,7 @@ const store = new Store<StoreSchema>({
     authToken: null,
     updatePath: null,
     relativePath: null,
-    autoupdate: false,
+    autoUpdate: false,
     startWithWindows: true,
     startMinimized: true,
     quitOnClose: false,

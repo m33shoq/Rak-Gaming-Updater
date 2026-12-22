@@ -5,14 +5,12 @@ import { autoUpdater } from 'electron-updater';
 import log from 'electron-log/main';
 import { io as Socket } from 'socket.io-client';
 import { jwtDecode } from 'jwt-decode';
-import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import validator from 'validator';
 import { fileURLToPath } from "node:url";
-import { matchesInstallation } from '@/main/fileDataUtility';
+import { AddonUpdateService } from '@/main/addonUpdateService';
 import { FileManagementService } from '@/main/fileManagement';
-import { getInstallDirectory } from '@/main/addonInstallation';
 import { getWoWPath, validateWoWPath } from '@/main/wowPathUtility';
 import mainWindowWrapper from '@/main/MainWindowWrapper';
 import store from '@/main/store';
@@ -37,20 +35,7 @@ import WclDevelopmentBridge, { type DevelopmentWclQueryResult } from '@/main/wcl
 store.delete('youtubeVideoInfo'); // reset
 // store.set('authToken', null); // reset
 
-import {
-	SERVER_URL,
-	SERVER_LOGIN_ENDPOINT,
-	SERVER_DOWNLOAD_ENDPOINT
-} from '@/main/serverEndpoints';
-
-import {
-	DOWNLOAD_REASON_NO_PATH_SET,
-	DOWNLOAD_REASON_SYMLINK,
-	DOWNLOAD_REASON_UPDATE,
-	DOWNLOAD_REASON_INSTALL,
-	DOWNLOAD_REASON_UP_TO_DATE,
-} from '@/constants'
-
+import { SERVER_URL, SERVER_LOGIN_ENDPOINT } from '@/main/serverEndpoints';
 import { IPC_EVENTS, SOCKET_EVENTS } from '@/events';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -403,13 +388,22 @@ const appUpdateService = new AppUpdateService({
 	},
 });
 
+const addonUpdateService = new AddonUpdateService(fileManagementService);
 const addonCatalog = new AddonCatalog((files, rescan) => {
-	fileManagementService.reconcileCatalog(files);
-	mainWindowWrapper.webContents?.send(IPC_EVENTS.UPDATER_CATALOG_CHANGED, files, rescan);
+	void addonUpdateService.reconcile(files, rescan);
 });
 
-function refreshAddonCatalog(rescan = false) {
-	void addonCatalog.refresh(rescan).catch(error => log.error('Could not refresh the add-on catalog', error));
+store.onDidChange('autoUpdate', enabled => {
+	if (enabled) void addonUpdateService.resumeAutomaticUpdates('enabled');
+});
+
+async function refreshAddonCatalog(reason: 'manual' | 'reconnected') {
+	try {
+		await addonCatalog.refresh(reason === 'manual');
+		if (reason === 'reconnected') await addonUpdateService.resumeAutomaticUpdates(reason);
+	} catch (error) {
+		log.error('Could not refresh the add-on catalog', error);
+	}
 }
 
 const fileUploadService = new FileUploadService({
@@ -1233,6 +1227,7 @@ ipcMain.handle(IPC_EVENTS.UPDATER_SELECT_WOW_PATH, async () => {
 	const selected = validateWoWPath(result.filePaths[0]);
 	if (!selected) return;
 	store.set('updatePath', selected);
+	void addonUpdateService.rescan();
 	return selected;
 });
 ipcMain.handle(IPC_EVENTS.PUSHER_SELECT_RELATIVE_PATH, async () => {
@@ -1291,12 +1286,8 @@ ipcMain.handle(IPC_EVENTS.LOGIN_SEND_CREDENTIALS, async (event, { username, pass
 });
 
 ipcMain.on(IPC_EVENTS.UPDATER_REQUEST_CATALOG, (event, refresh: boolean) => {
-	if (refresh) refreshAddonCatalog(true);
-	else event.reply(IPC_EVENTS.UPDATER_CATALOG_CHANGED, addonCatalog.files);
-});
-
-ipcMain.handle(IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE, (event, serverFile) => {
-	return fileManagementService.readInstallationStatus(() => shouldDownloadFile(serverFile));
+	if (refresh) void refreshAddonCatalog('manual');
+	else event.reply(IPC_EVENTS.UPDATER_CATALOG_CHANGED, addonUpdateService.entries);
 });
 
 ipcMain.on(IPC_EVENTS.SOCKET_INITIATE_CONNECT, async () => {
@@ -1311,21 +1302,14 @@ ipcMain.on(IPC_EVENTS.SOCKET_INITIATE_CONNECT, async () => {
 	socket.connect();
 });
 
-ipcMain.on(IPC_EVENTS.UPDATER_DOWNLOAD_FILE, async (event, fileData) => {
-	try {
-		await fileManagementService.downloadAndInstall(fileData);
-	} catch (error) {
-		log.error('Download or installation failed:', error);
-		if (!event.sender.isDestroyed()) {
-			event.reply(IPC_EVENTS.UPDATER_FILE_ERROR_CALLBACK, fileData, error instanceof Error ? error.message : String(error));
-		}
-	}
+ipcMain.on(IPC_EVENTS.UPDATER_DOWNLOAD_FILE, (_event, file: FileData) => {
+	void addonUpdateService.install(file);
 });
 
 socket.on(SOCKET_EVENTS.SOCKET_CONNECTED, () => {
 	isWclSocketReady = false;
 	const connectionID = socket.id;
-	refreshAddonCatalog();
+	void refreshAddonCatalog('reconnected');
 	void appUpdateService.checkForUpdates('server connection');
 	log.info('Connected to server');
 	BrowserWindow.getAllWindows().forEach(window => {
@@ -1418,7 +1402,7 @@ socket.on(SOCKET_EVENTS.UPDATER_NEW_FILE, (fileData) => {
 });
 
 socket.on(SOCKET_EVENTS.UPDATER_FILE_NOT_FOUND, (fileData) => {
-	mainWindow?.webContents.send(IPC_EVENTS.UPDATER_FILE_NOT_FOUND_CALLBACK, fileData);
+	log.info('File not found:', fileData);
 });
 
 socket.on(SOCKET_EVENTS.UPDATER_FILE_DELETED, (fileData) => {
@@ -1484,34 +1468,6 @@ socket.on(SOCKET_EVENTS.NOT_ENOUGH_PERMISSIONS, (data) => {
 socket.on(SOCKET_EVENTS.SERVER_SHUTDOWN, (data) => {
 	log.info('Server shutdown:', data);
 });
-
-async function shouldDownloadFile(serverFile: FileData): Promise<[boolean, string]> {
-	const wowPath = await getWoWPath();
-	if (!wowPath) {
-		return [false, DOWNLOAD_REASON_NO_PATH_SET];
-	}
-
-	const directory = await getInstallDirectory(wowPath, serverFile);
-	const localFilePath = path.join(directory, serverFile.fileName);
-	log.info(`Checking file: ${localFilePath}`);
-	// Check if the file exists
-	if (!fs.existsSync(localFilePath)) {
-		log.info(`File does not exist: ${localFilePath}, should download`);
-		return [true, DOWNLOAD_REASON_INSTALL]; // If the file doesn't exist, return true to download it
-	}
-	const stats = fs.lstatSync(localFilePath);
-	if (stats.isSymbolicLink()) {
-		log.info(`Skipping symbolic link: ${localFilePath}`);
-		return [false, DOWNLOAD_REASON_SYMLINK];
-	}
-
-	const shouldDownload = !await matchesInstallation(wowPath, localFilePath, serverFile);
-	if (shouldDownload) {
-		return [shouldDownload, DOWNLOAD_REASON_UPDATE];
-	} else {
-		return [shouldDownload, DOWNLOAD_REASON_UP_TO_DATE];
-	}
-}
 
 RegisterSVCallback('ExRT_Reminder', 'RGDB', (svPath, RGDB) => {
 	log.info('SV callback for ExRT_Reminder');

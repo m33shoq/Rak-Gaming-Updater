@@ -28,6 +28,18 @@ export type AppUpdateDownloadState = {
 	backupProgress?: BackupProgress;
 };
 
+export type AddonInstallProgress =
+	| { status: 'downloading'; percent: number | null }
+	| { status: 'queued' | 'installing' };
+
+export type AddonInstallState =
+	| { status: 'checking' | 'nopathset' | 'symlink' | 'uptodate'; canInstall: false }
+	| { status: 'install' | 'update'; canInstall: true }
+	| (AddonInstallProgress & { canInstall: false })
+	| { status: 'downloaderror'; canInstall: boolean; error: string };
+
+export type AddonEntry = { file: FileData; state: AddonInstallState };
+
 export type FileUploadState = {
 	id: string;
 	displayName: string;
@@ -74,13 +86,9 @@ export const IPC_EVENTS = {
 	UPDATER_GET_WOW_PATH: 'get-wow-path',
 	UPDATER_INSTALL_BUSY_GET: 'get-install-busy',
 	UPDATER_INSTALL_BUSY_CHANGED: 'install-busy-changed',
-	UPDATER_FILE_ERROR_CALLBACK: 'file-download-error',
+	UPDATER_INSTALL_CHANGED: 'addon-install-changed',
 	UPDATER_CATALOG_CHANGED: 'catalog-changed',
-	UPDATER_FILE_NOT_FOUND_CALLBACK: 'file-not-found',
-	UPDATER_FILE_CHUNK_RECEIVED_CALLBACK: 'file-chunk-received',
-	UPDATER_FILE_DOWNLOADED_CALLBACK: 'file-downloaded',
 	UPDATER_SELECT_WOW_PATH: 'select-update-path',
-	UPDATER_SHOULD_DOWNLOAD_FILE: 'should-download-file',
 
 	PUSHER_OPEN_FILE_DIALOG: 'open-file-dialog-file',
 	PUSHER_OPEN_FOLDER_DIALOG: 'open-file-dialog-folder',
