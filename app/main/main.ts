@@ -402,6 +402,7 @@ const appUpdateService = new AppUpdateService({
 });
 
 const fileUploadService = new FileUploadService({
+	onCatalogChange: files => fileManagementService.reconcileCatalog(files),
 	getAuthToken: () => store.get('authToken'),
 	getMainWindow: () => mainWindow,
 	getRelativePath: () => store.get('relativePath') as string | null | undefined,

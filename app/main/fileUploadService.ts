@@ -4,8 +4,8 @@ import fsp from 'fs/promises';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
 import { IPC_EVENTS, type FileUploadState } from '@/events';
-import { isSameFile } from '@/fileDataIdentity';
-import { GetFileData } from '@/main/fileDataUtility';
+import { getInstallTarget, isSameFile } from '@/fileDataIdentity';
+import { inspectUpload } from '@/main/fileDataUtility';
 import { SERVER_EXISTING_FILES_ENDPOINT, SERVER_UPLOADS_ENDPOINT } from '@/main/serverEndpoints';
 import { zipFile } from '@/main/zipHandler';
 
@@ -19,12 +19,15 @@ const FILE_UPLOAD_METADATA_HEADER_NAME = 'x-rg-file-upload-metadata';
 
 type FileUploadServiceOptions = {
 	getAuthToken: () => unknown;
+	onCatalogChange: (files: FileData[]) => void;
 	getMainWindow: () => BrowserWindow | null;
 	getRelativePath: () => string | null | undefined;
 	tempDirectory: string;
 };
 
 type UploadStateUpdate = Partial<Omit<FileUploadState, 'id' | 'displayName' | 'relativePath'>>;
+
+class UploadUnconfirmedError extends Error {}
 
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -48,6 +51,8 @@ export default class FileUploadService {
 	private readonly fileUploadStates = new Map<string, FileUploadState>();
 	private readonly activeFileUploads = new Map<string, FileData>();
 	private knownUploadedFiles: FileData[] = [];
+	private catalogRevision = 0;
+	private latestList: Promise<{ files: FileData[] }> | null = null;
 	private readonly tempDirectory: string;
 	private readonly uploadTempRoot: string;
 	private readonly fileDataTempRoot: string;
@@ -89,7 +94,8 @@ export default class FileUploadService {
 	}
 
 	handleDeletedFile(fileData: FileData): void {
-		this.knownUploadedFiles = this.knownUploadedFiles.filter(file => !isSameFile(file, fileData));
+		this.replaceCatalog(this.knownUploadedFiles.filter(file =>
+			!isSameFile(file, fileData) || file.publicationId !== fileData.publicationId));
 	}
 
 	private async selectAndUploadPath(property: 'openDirectory' | 'openFile'): Promise<void> {
@@ -124,31 +130,35 @@ export default class FileUploadService {
 			total: 0,
 		});
 
+		const workspace = path.join(this.uploadTempRoot, uploadId);
 		try {
-			const { fileData, totalBytes: sourceSize } = await GetFileData(sourcePath, relativePath);
-			await this.fetchUploadedFilesData();
-			const duplicateIsUploaded = this.knownUploadedFiles.some(file => isSameFile(file, fileData));
-			const duplicateIsUploading = Array.from(this.activeFileUploads.values()).some(file => isSameFile(file, fileData));
-			if (duplicateIsUploaded || duplicateIsUploading) {
-				throw new Error('This exact file and relative-path configuration is already uploaded or uploading.');
+			await fsp.mkdir(workspace, { recursive: true });
+			const stats = await fsp.lstat(sourcePath);
+			if (!stats.isDirectory() && !stats.isFile()) throw new Error('Select a regular file or folder.');
+			const archive = path.join(workspace, 'package.zip');
+			if (stats.isFile() && path.extname(sourcePath).toLowerCase() === '.zip') {
+				await fsp.copyFile(sourcePath, archive);
+			} else {
+				await this.compress(sourcePath, archive, uploadId);
 			}
 
+			// Never reopen the original input. Validate a private snapshot and send those exact bytes.
+			this.updateFileUploadState(uploadId, { status: 'preparing', percent: null });
+			const content = await inspectUpload(archive, path.join(workspace, 'contents'));
+			const fileData: FileData = {
+				...content, relativePath, displayName: path.basename(sourcePath), timestamp: stats.mtimeMs / 1000,
+			};
+			await this.fetchUploadedFilesData();
+			if (this.knownUploadedFiles.some(file => isSameFile(file, fileData))) {
+				throw new Error('This exact file is already uploaded.');
+			}
+			const target = getInstallTarget(fileData);
+			if (Array.from(this.activeFileUploads.values()).some(file => getInstallTarget(file) === target)) {
+				throw new Error('An upload for this destination is already in progress.');
+			}
 			this.activeFileUploads.set(uploadId, fileData);
 			this.updateFileUploadState(uploadId, { fileData });
-			const stats = await fsp.stat(sourcePath);
-
-			if (stats.isDirectory()) {
-				await this.compressAndSend(sourcePath, fileData, uploadId, sourceSize);
-			} else if (stats.isFile()) {
-				const fileExtension = path.extname(sourcePath);
-				log.info('File extension:', fileExtension);
-
-				if (fileExtension.toLowerCase() === '.zip') {
-					await this.sendFile(sourcePath, fileData, uploadId);
-				} else {
-					await this.compressAndSend(sourcePath, fileData, uploadId, sourceSize);
-				}
-			}
+			await this.sendFile(await fsp.readFile(archive), fileData, uploadId);
 
 			this.updateFileUploadState(uploadId, {
 				status: 'completed',
@@ -157,15 +167,18 @@ export default class FileUploadService {
 			});
 			setTimeout(() => this.fileUploadStates.delete(uploadId), 30_000);
 		} catch (error) {
-			log.error('Could not prepare or upload file:', sourcePath, error);
+			const unconfirmed = error instanceof UploadUnconfirmedError;
+			if (unconfirmed) log.warn('Upload result still unknown', sourcePath, error);
+			else log.error('Could not prepare or upload file:', sourcePath, error);
 			this.updateFileUploadState(uploadId, {
-				status: 'error',
+				status: unconfirmed ? 'unconfirmed' : 'error',
 				percent: this.fileUploadStates.get(uploadId)?.percent ?? 0,
-				error: getErrorMessage(error),
+				error: unconfirmed ? undefined : getErrorMessage(error),
 			});
 			setTimeout(() => this.fileUploadStates.delete(uploadId), 5 * 60_000);
 		} finally {
 			this.activeFileUploads.delete(uploadId);
+			await fsp.rm(workspace, { recursive: true, force: true }).catch(error => log.warn('Upload cleanup failed', error));
 		}
 	}
 
@@ -186,36 +199,49 @@ export default class FileUploadService {
 		this.publishFileUploadState({ ...currentState, ...update });
 	}
 
-	private rememberUploadedFile(fileData: FileData): void {
-		if (!this.knownUploadedFiles.some(file => isSameFile(file, fileData))) {
-			this.knownUploadedFiles.push(fileData);
-		}
+	private replaceCatalog(files: FileData[]): void {
+		this.catalogRevision++;
+		this.knownUploadedFiles = files;
+		this.options.onCatalogChange(files);
 	}
 
 	private publishUploadedFile(fileData: FileData): void {
-		this.rememberUploadedFile(fileData);
+		const target = getInstallTarget(fileData);
+		this.replaceCatalog([...this.knownUploadedFiles.filter(file => getInstallTarget(file) !== target), fileData]);
+		this.notifyPublished(fileData);
+	}
+
+	private notifyPublished(fileData: FileData) {
 		const window = this.options.getMainWindow();
 		if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
 		try {
 			window.webContents.send(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK, fileData);
 		} catch (error) {
-			log.warn('Could not publish a newly uploaded file to the renderer:', error);
+			log.warn('Could not send the published file to the window', error);
 		}
 	}
 
-	private async fetchUploadedFilesData(): Promise<{ files: FileData[] }> {
-		const response = await net.fetch(SERVER_EXISTING_FILES_ENDPOINT, {
+	private fetchUploadedFilesData(): Promise<{ files: FileData[] }> {
+		const revision = this.catalogRevision;
+		const request: Promise<{ files: FileData[] }> = net.fetch(SERVER_EXISTING_FILES_ENDPOINT, {
 			method: 'GET',
-			headers: {
-				Authorization: `Bearer ${this.options.getAuthToken()}`,
-			},
+			cache: 'no-store',
+			headers: { Authorization: `Bearer ${this.options.getAuthToken()}` },
+		}).then(async response => {
+			if (!response.ok) throw new Error(`Could not check uploaded files: HTTP ${response.status}`);
+			const data = await response.json() as { files?: FileData[] };
+			if (!Array.isArray(data.files)) throw new Error('Invalid uploaded files response');
+			// An overlapping refresh or a socket event may have overtaken this snapshot.
+			if (this.latestList !== request) {
+				await this.latestList;
+				return { files: this.knownUploadedFiles };
+			}
+			if (revision !== this.catalogRevision) return this.fetchUploadedFilesData();
+			this.replaceCatalog(deduplicateFileData(data.files));
+			return { files: this.knownUploadedFiles };
 		});
-		if (!response.ok) {
-			throw new Error(`Could not check uploaded files: HTTP ${response.status}`);
-		}
-		const data = await response.json() as { files?: FileData[] };
-		this.knownUploadedFiles = deduplicateFileData(Array.isArray(data.files) ? data.files : []);
-		return { files: this.knownUploadedFiles };
+		this.latestList = request;
+		return request;
 	}
 
 	private async waitForUploadedFileConfirmation(fileData: FileData): Promise<FileData | null> {
@@ -245,53 +271,21 @@ export default class FileUploadService {
 		return null;
 	}
 
-	private async compressAndSend(sourcePath: string, fileData: FileData, uploadId: string, sourceSize: number): Promise<void> {
-		log.info('Compressing and sending file:', sourcePath, 'with data:', fileData);
-		const baseName = path.basename(sourcePath);
-		const uploadTempDirectory = path.resolve(this.uploadTempRoot, uploadId);
-		if (path.dirname(uploadTempDirectory) !== this.uploadTempRoot) {
-			throw new Error('Could not create a safe temporary directory for the upload.');
-		}
-		const outputPath = path.join(uploadTempDirectory, baseName + '.zip');
-
-		log.info('Creating output directory if it does not exist:', uploadTempDirectory);
-		await fsp.mkdir(uploadTempDirectory, { recursive: true });
-
-		try {
-			log.info('Compressing:', sourcePath, 'to:', outputPath);
+	private async compress(source: string, archive: string, uploadId: string) {
+		this.updateFileUploadState(uploadId, { status: 'compressing', percent: null });
+		let lastUpdate = 0;
+		await zipFile(source, archive, ({ processedBytes, totalBytes }) => {
+			if (Date.now() - lastUpdate < FILE_UPLOAD_PROGRESS_INTERVAL_MS) return;
+			lastUpdate = Date.now();
 			this.updateFileUploadState(uploadId, {
-				status: 'compressing',
-				percent: null,
-				transferred: 0,
-				total: 0,
+				status: 'compressing', percent: totalBytes ? Math.min(100, processedBytes / totalBytes * 100) : null,
+				transferred: processedBytes, total: totalBytes,
 			});
-			let lastProgressNotificationAt = 0;
-			await zipFile(sourcePath, outputPath, ({ processedBytes }) => {
-				const now = Date.now();
-				const transferred = Math.min(processedBytes, sourceSize);
-				const percent = sourceSize > 0 ? Math.min(100, transferred / sourceSize * 100) : null;
-				if (percent !== 100 && now - lastProgressNotificationAt < FILE_UPLOAD_PROGRESS_INTERVAL_MS) return;
-				lastProgressNotificationAt = now;
-				this.updateFileUploadState(uploadId, {
-					status: 'compressing',
-					percent,
-					transferred,
-					total: sourceSize,
-				});
-			});
-			log.info('File compressed and saved:', outputPath);
-			await this.sendFile(outputPath, fileData, uploadId);
-		} catch (error: unknown) {
-			log.error('Error compressing and sending file:', error);
-			throw error;
-		} finally {
-			await fsp.rm(uploadTempDirectory, { recursive: true, force: true });
-		}
+		});
 	}
 
-	private async sendFile(filePath: string, fileData: FileData, uploadId: string): Promise<void> {
-		log.info('Sending file:', filePath, fileData);
-		const payload = await fsp.readFile(filePath);
+	private async sendFile(payload: Buffer, fileData: FileData, uploadId: string): Promise<void> {
+		const filePath = fileData.displayName;
 		const totalBytes = payload.byteLength;
 		this.updateFileUploadState(uploadId, {
 			status: 'uploading',
@@ -351,7 +345,8 @@ export default class FileUploadService {
 				if (settled || confirmationStarted) return;
 				confirmationStarted = true;
 				stopProgressTimer();
-				const transferred = getCurrentTransferred();
+				const unconfirmed = new UploadUnconfirmedError(connectionError.message);
+				const transferred = Math.max(getCurrentTransferred(), this.fileUploadStates.get(uploadId)?.transferred ?? 0);
 				const requestBodyWasSent = transferred >= totalBytes;
 				this.updateFileUploadState(uploadId, {
 					status: requestBodyWasSent ? 'processing' : 'uploading',
@@ -364,14 +359,14 @@ export default class FileUploadService {
 					.then((confirmedFile) => {
 						if (settled) return;
 						if (!confirmedFile) {
-							finish(connectionError);
+							finish(unconfirmed);
 							return;
 						}
 						log.info('Upload confirmed by the server after its HTTP connection closed:', filePath);
-						this.publishUploadedFile(confirmedFile);
+						if (this.knownUploadedFiles.includes(confirmedFile)) this.notifyPublished(confirmedFile);
 						finish();
 					})
-					.catch(() => finish(connectionError));
+					.catch(() => finish(unconfirmed));
 			};
 			progressTimer = setInterval(() => {
 				try {
@@ -390,7 +385,7 @@ export default class FileUploadService {
 				}
 			}, FILE_UPLOAD_PROGRESS_INTERVAL_MS);
 			uploadTimeout = setTimeout(() => {
-				finish(new Error('Upload timed out after 10 minutes.'));
+				finish(new UploadUnconfirmedError('Upload timed out after 10 minutes.'));
 				request.abort();
 			}, FILE_UPLOAD_TIMEOUT_MS);
 
@@ -432,7 +427,12 @@ export default class FileUploadService {
 						finish(responseError);
 						return;
 					}
-					this.publishUploadedFile(fileData);
+					// HTTP success is historical. Only a fresh server list can tell us if this
+					// upload is still current after a disconnect or a subsequent replacement.
+					void this.fetchUploadedFilesData().then(({ files }) => {
+						const current = files.find(file => isSameFile(file, fileData));
+						if (current && this.knownUploadedFiles.includes(current)) this.notifyPublished(current);
+					}).catch(error => log.warn('Could not refresh after successful upload', error));
 					finish();
 				});
 			});

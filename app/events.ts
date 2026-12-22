@@ -33,7 +33,7 @@ export type FileUploadState = {
 	displayName: string;
 	relativePath: string;
 	fileData?: FileData;
-	status: 'preparing' | 'compressing' | 'uploading' | 'processing' | 'completed' | 'error';
+	status: 'preparing' | 'compressing' | 'uploading' | 'processing' | 'completed' | 'unconfirmed' | 'error';
 	percent: number | null;
 	transferred: number;
 	total: number;

@@ -410,6 +410,117 @@ test('a replacement event removes older rows before a delayed deletion and keeps
 	assert.equal(files.files[1].publicationId, 'rollback');
 });
 
+test('reconnect confirms a missed publication only when the full package matches', async t => {
+	ignoreRetentionTimers(t);
+	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+	const { fileData } = await fixture();
+	globalThis.store = { get: async () => false };
+	globalThis.ipc = {
+		on() {},
+		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [false, 'current'] : [],
+	};
+	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
+	const state = useUploadedFilesStore(createPinia());
+	const upload = { id: 'pending', fileData, status: 'unconfirmed' };
+	state.updateUploadState(upload);
+	await state.setFiles([{ ...fileData, packageHash: 'other-version' }]);
+	assert.equal(state.getUploads.length, 1);
+	await state.setFiles([{ ...fileData, publicationId: 'restored' }]);
+	assert.equal(state.getUploads.length, 0);
+	state.updateUploadState(upload);
+	assert.equal(state.getUploads.length, 0);
+});
+
+function ignoreRetentionTimers(t) {
+	const schedule = globalThis.setTimeout;
+	t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+		const timer = schedule(fn, ms, ...args);
+		return ms >= 30_000 ? timer.unref() : timer;
+	});
+}
+
+async function uploadService(onCatalogChange = () => {}) {
+	const { default: FileUploadService } = await vite.ssrLoadModule('/main/fileUploadService.ts');
+	host.handlers = new Map();
+	const window = {
+		isDestroyed: () => false,
+		webContents: { isDestroyed: () => false, send: (...args) => messages.push(args) },
+	};
+	return new FileUploadService({
+		onCatalogChange, getAuthToken: () => 'test', getMainWindow: () => window,
+		getRelativePath: () => 'AddOns', tempDirectory: root,
+	});
+}
+
+test('a list request started before a replacement cannot restore the retired version', async () => {
+	const service = await uploadService();
+	const { fileData } = await fixture();
+	const replacement = { ...fileData, hash: 'new', timestamp: 1 };
+	const older = Promise.withResolvers();
+	let requests = 0;
+	host.fetch = async () => ++requests === 1 ? older.promise : Response.json({ files: [replacement] });
+	const pending = host.handlers.get(IPC_EVENTS.UPDATER_FETCH_FILES_LIST)();
+	service.handleDeletedFile(fileData);
+	service.handlePublishedFile(replacement);
+	older.resolve(Response.json({ files: [fileData] }));
+	assert.deepEqual(await pending, { files: [replacement] });
+	assert.equal(requests, 2);
+});
+
+for (const [statusCode, code, expected] of [
+	[503, 'UPLOAD_PUBLICATION_UNCONFIRMED', 'unconfirmed'],
+	[502, 'UPLOAD_PUBLICATION_FAILED', 'error'],
+]) {
+	test('publication response ' + code + ' reports ' + expected, async t => {
+		ignoreRetentionTimers(t);
+		const service = await uploadService();
+		const { zip } = await fixture();
+		const submitted = Promise.withResolvers();
+		host.fetch = async () => Response.json({ files: [] });
+		host.request = Object.assign(new EventEmitter(), { end: () => submitted.resolve() });
+		const poll = t.mock.method(service, 'waitForUploadedFileConfirmation', async () => null);
+		messages.length = 0;
+		const pending = service.uploadPath(zip);
+		await submitted.promise;
+		const response = Object.assign(new EventEmitter(), { statusCode });
+		host.request.emit('response', response);
+		response.emit('data', Buffer.from(JSON.stringify({ code })));
+		response.emit('end');
+		await pending;
+		const state = messages.filter(([event]) => event === IPC_EVENTS.PUSHER_UPLOAD_STATE_CALLBACK).at(-1)[1];
+		assert.equal(state.status, expected);
+		assert.equal(poll.mock.callCount(), expected === 'error' ? 0 : 1);
+		if (expected === 'unconfirmed') {
+			assert.equal(state.error, undefined);
+			assert.equal(state.percent, 100);
+		}
+	});
+}
+
+test('a late upload response cannot republish a file that another admin already replaced', async t => {
+	const service = await uploadService();
+	const { fileData, zip } = await fixture();
+	const replacement = { ...fileData, hash: 'new' };
+	const submitted = Promise.withResolvers();
+	let listed = [];
+	host.fetch = async () => Response.json({ files: listed });
+	host.request = Object.assign(new EventEmitter(), { end: () => submitted.resolve() });
+	messages.length = 0;
+	ignoreRetentionTimers(t);
+	const pending = service.uploadPath(zip);
+	await submitted.promise;
+	service.handlePublishedFile(fileData);
+	service.handleDeletedFile(fileData);
+	service.handlePublishedFile(replacement);
+	listed = [replacement];
+	const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+	host.request.emit('response', response);
+	response.emit('end');
+	await pending;
+	const published = messages.filter(([type]) => type === IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK);
+	assert.deepEqual(published.map(([, file]) => file.hash), [fileData.hash, replacement.hash]);
+});
+
 test('multi-root packages track companion-only changes', async () => {
 	const { wow, target, zip, fileData } = await fixture();
 	const bytes = await fs.readFile(zip);
@@ -430,6 +541,75 @@ test('multi-root packages track companion-only changes', async () => {
 	assert.equal(await matchesInstallation(wow, location, { ...next, packageHash: undefined }), true);
 	await fs.writeFile(path.join(location, 'main.lua'), 'local edits');
 	assert.equal(await matchesInstallation(wow, location, fileData), false);
+});
+
+test('multi-folder uploads automatically replace the alphabetically first folder and send the validated snapshot', async t => {
+	ignoreRetentionTimers(t);
+	const { wow } = await fixture();
+	const zip = await archive(wow, z => {
+		z.append('main', { name: 'BossTimers/main.lua' });
+		z.append('library', { name: 'AceSupport/util.lua' });
+	});
+	const snapshot = await fs.readFile(zip);
+	const service = await uploadService();
+	messages.length = 0;
+	host.fetch = async () => {
+		await fs.writeFile(zip, 'replaced by another program');
+		return Response.json({ files: [] });
+	};
+	let submitted;
+	host.request = Object.assign(new EventEmitter(), { end: data => {
+		submitted = data;
+		const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+		host.request.emit('response', response);
+		response.emit('end');
+	} });
+	await service.uploadPath(zip);
+	assert.deepEqual(submitted, snapshot);
+	const state = messages.at(-1)[1];
+	assert.equal(state.status, 'completed');
+	assert.equal(state.fileData.fileName, 'AceSupport');
+});
+
+test('empty folders never submit replacements', async t => {
+	ignoreRetentionTimers(t);
+	const { wow } = await fixture();
+	const service = await uploadService();
+	messages.length = 0;
+	let requests = 0;
+	host.fetch = async () => { requests++; return Response.json({ files: [] }); };
+	const empty = path.join(wow, 'Empty');
+	await fs.mkdir(empty);
+	await service.uploadPath(empty);
+	assert.equal(messages.at(-1)[1].status, 'error');
+	assert.equal(requests, 0);
+	assert.deepEqual(await fs.readdir(path.join(root, 'uploads')), []);
+});
+
+test('a reconnect listing retires a download even when the socket missed its delete', async () => {
+	const { wow, fileData, zip, read } = await fixture();
+	const service = new FileManagementService(new EventEmitter());
+	await uploadService(files => service.reconcileCatalog(files));
+	host.wow = wow;
+	const download = Promise.withResolvers();
+	const started = Promise.withResolvers();
+	const slow = Promise.withResolvers();
+	let requests = 0;
+	host.fetch = async url => {
+		if (url.includes('/download/')) { started.resolve(); return download.promise; }
+		return ++requests === 1 ? slow.promise : Response.json({ files: [] });
+	};
+	const pending = service.downloadAndInstall(fileData);
+	await started.promise;
+	const refresh = host.handlers.get(IPC_EVENTS.UPDATER_FETCH_FILES_LIST);
+	const stale = refresh();
+	await refresh();
+	slow.resolve(Response.json({ files: [fileData] }));
+	assert.deepEqual(await stale, { files: [] });
+	download.resolve(new Response(await fs.readFile(zip)));
+	await pending;
+	await service.downloadAndInstall(fileData);
+	assert.equal(await read('Addon/old.lua'), 'old');
 });
 
 test('an interrupted scan and a scan during rollback see the restored installation', async t => {

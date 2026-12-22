@@ -115,6 +115,7 @@
 	"pusher.upload.uploading": "Завантаження",
 	"pusher.upload.processing": "Обробка на сервері",
 	"pusher.upload.completed": "Завантажено",
+	"pusher.upload.unconfirmed": "Завантаження не підтверджено",
 	"pusher.upload.error": "Помилка завантаження",
 	"pusher.upload.dismiss": "Сховати стан завантаження",
 	"backups.enablebackups": "Робити бекапи папки WTF кожні 7 днів",

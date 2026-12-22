@@ -103,6 +103,10 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 			percentDownloaded: 0,
 			isFullyDownloaded: false
 		}));
+		// A reconnect can be the first confirmation after a missed socket event.
+		for (const { id, fileData } of uploads.value) {
+			if (fileData && uniqueFiles.some(file => isSameFile(file, fileData))) mergeUpload(id);
+		}
 		for (const file of files.value) {
 			if (!files.value.includes(file)) continue;
 			await checkDownloadStatus(file).catch((err) => {
@@ -227,12 +231,15 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 		const unreactiveFile = { ...file };
 		ipc.send(IPC_EVENTS.UPDATER_DOWNLOAD_FILE, unreactiveFile);
 	};
+	const mergeUpload = (id: string) => {
+		mergedUploadIds.add(id);
+		setTimeout(() => mergedUploadIds.delete(id), 30_000);
+		dismissUpload(id);
+	};
 	const updateUploadState = (upload: FileUploadState) => {
 		if (mergedUploadIds.has(upload.id)) return;
 		if (upload.fileData && files.value.some(file => isSameFile(file, upload.fileData as FileData))) {
-			mergedUploadIds.add(upload.id);
-			setTimeout(() => mergedUploadIds.delete(upload.id), 30_000);
-			dismissUpload(upload.id);
+			mergeUpload(upload.id);
 			return;
 		}
 		const existingIndex = uploads.value.findIndex(item => item.id === upload.id);
@@ -254,11 +261,8 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 		}
 	};
 	const mergePublishedFile = (file: FileData) => {
-		const matchingUpload = uploads.value.find(upload => upload.fileData && isSameFile(upload.fileData, file));
-		if (matchingUpload) {
-			mergedUploadIds.add(matchingUpload.id);
-			setTimeout(() => mergedUploadIds.delete(matchingUpload.id), 30_000);
-			dismissUpload(matchingUpload.id);
+		for (const upload of uploads.value) {
+			if (upload.fileData && isSameFile(upload.fileData, file)) mergeUpload(upload.id);
 		}
 		addFile(file);
 	};

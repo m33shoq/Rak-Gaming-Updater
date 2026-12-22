@@ -47,6 +47,10 @@ function formatBytes(bytes: number) {
 	return `${safeBytes} B`;
 }
 
+function canDismiss(upload: FileUploadState) {
+	return upload.status === 'completed' || upload.status === 'error' || upload.status === 'unconfirmed';
+}
+
 function isIndeterminate(upload: FileUploadState) {
 	return upload.percent === null;
 }
@@ -110,7 +114,8 @@ function isIndeterminate(upload: FileUploadState) {
 									v-else
 									class="h-full rounded-full transition-[width] duration-150"
 									:class="{
-										'bg-sky-500': upload.status !== 'completed' && upload.status !== 'error',
+										'bg-sky-500': !canDismiss(upload),
+										'bg-amber-500': upload.status === 'unconfirmed',
 										'bg-emerald-500': upload.status === 'completed',
 										'bg-red-500': upload.status === 'error',
 									}"
@@ -125,10 +130,11 @@ function isIndeterminate(upload: FileUploadState) {
 							<span :class="{
 								'text-emerald-700 dark:text-emerald-400': upload.status === 'completed',
 								'text-red-700 dark:text-red-400': upload.status === 'error',
-								'text-sky-700 dark:text-sky-300': upload.status !== 'completed' && upload.status !== 'error',
+								'text-amber-700 dark:text-amber-300': upload.status === 'unconfirmed',
+								'text-sky-700 dark:text-sky-300': !canDismiss(upload),
 							}">
 								{{ $t(`pusher.upload.${upload.status}`) }}
-								<template v-if="upload.percent !== null"> · {{ upload.percent.toFixed(1) }}%</template>
+								<template v-if="upload.percent !== null && upload.status !== 'unconfirmed'"> {{ upload.percent.toFixed(1) }}%</template>
 							</span>
 							<span v-if="upload.error" class="max-w-full truncate text-xs font-normal text-red-700 dark:text-red-400" :title="upload.error">
 								{{ upload.error }}
@@ -139,7 +145,7 @@ function isIndeterminate(upload: FileUploadState) {
 							</span>
 						</div>
 						<UIButton
-							v-if="upload.status === 'completed' || upload.status === 'error'"
+							v-if="canDismiss(upload)"
 							class="line-item-element h-7/10 w-10"
 							:aria-label="$t('pusher.upload.dismiss')"
 							@click="uploadedFilesStore.dismissUpload(upload.id)"
@@ -149,14 +155,14 @@ function isIndeterminate(upload: FileUploadState) {
 						<span v-else class="line-item-element w-10" aria-hidden="true" />
 					</div>
 					<div v-for="fileData in uploadedFilesStore.getFiles"
-						:key="fileData.displayName + fileData.hash + fileData.relativePath + fileData.timestamp" :fileData
+						:key="fileData.publicationId ?? (fileData.displayName + fileData.hash + fileData.relativePath + fileData.timestamp)" :fileData
 						class="line-item dark:bg-dark4 bg-light4">
 						<div class="line-item-element flex flex-col items-start">
 							<span class="scroll-list-item-main-text">
 								{{ fileData.displayName }}
 							</span>
 							<span class="scroll-list-item-secondary-text text-sm font-normal text-slate-600 dark:text-zinc-400">
-								{{ fileData.relativePath }}
+								{{ fileData.relativePath }}\{{ fileData.fileName }}
 							</span>
 						</div>
 						<span class="line-item-element">
