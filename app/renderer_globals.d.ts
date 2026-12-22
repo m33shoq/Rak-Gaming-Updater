@@ -1,7 +1,9 @@
 declare type FileData = {
+	publicationId?: string; // Server listing to which a delete applies
 	fileName: string; // Name of the file
 	displayName: string; // Display name for the file
 	hash: string; // Hash of the file or directory content
+	packageHash?: string; // All roots in a validated upload, including companions
 	relativePath: string; // Relative path of the file from the root directory
 	timestamp: number; // Last modified timestamp in seconds
 }

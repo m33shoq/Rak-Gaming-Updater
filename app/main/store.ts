@@ -1,8 +1,12 @@
 import Store from "electron-store";
 
+// A null child is a file. Folders list only the entries installed from the ZIP.
+export type CompanionTree = [string, CompanionTree | null][];
+
 export interface StoreSchema {
   authToken: string | null;
   updatePath: string | null;
+  installedPackages?: Record<string, string | { packageHash: string; companions: CompanionTree }>;
   relativePath: string | null;
   autoupdate: boolean;
   startWithWindows: boolean;

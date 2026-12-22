@@ -9,6 +9,10 @@ import type { Readable } from 'stream';
 
 const ZIP_ENTRY_INACTIVITY_TIMEOUT_MS = 30_000;
 
+// Only invalid download bytes justify trying another source. Path policy,
+// filesystem errors and installation failures must still stop the update.
+export class ArchiveIntegrityError extends Error {}
+
 export type ZipProgress = {
 	processedBytes: number;
 	totalBytes: number;
@@ -109,6 +113,7 @@ export async function validateZipFile(
 	archivePath: string,
 	onProgress?: (progress: ZipValidationProgress) => void,
 	signal?: AbortSignal,
+	checkEntry?: (entry: yauzl.Entry) => void,
 ): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
 		if (signal?.aborted) {
@@ -126,7 +131,8 @@ export async function validateZipFile(
 		yauzl.open(archivePath, {
 			autoClose: true,
 			lazyEntries: true,
-			strictFileNames: true,
+			// Match extract-zip's normalization of Windows separators for imported ZIPs.
+			strictFileNames: !checkEntry,
 			validateEntrySizes: true,
 		}, (openError, zipFile) => {
 			if (openCompleted) {
@@ -136,7 +142,8 @@ export async function validateZipFile(
 			openCompleted = true;
 			signal?.removeEventListener('abort', abortWhileOpening);
 			if (openError || !zipFile) {
-				reject(new Error(`Backup archive could not be opened: ${openError?.message || 'Unknown ZIP error'}`));
+				if (openError && 'code' in openError) reject(openError);
+				else reject(new ArchiveIntegrityError(`ZIP archive could not be opened: ${openError?.message || 'Unknown ZIP error'}`));
 				return;
 			}
 
@@ -174,11 +181,16 @@ export async function validateZipFile(
 				return;
 			}
 
-			zipFile.once('error', fail);
+			// yauzl also emits path-policy errors here. Only retry known structural
+			// failures, which have no separate error codes in yauzl.
+			zipFile.once('error', error => {
+				const corrupt = /^(unexpected EOF|invalid central directory file header signature|compressed\/uncompressed size mismatch)/.test(error.message);
+				fail(corrupt ? new ArchiveIntegrityError(error.message) : error);
+			});
 			zipFile.once('end', () => {
 				if (settled) return;
 				if (entries !== zipFile.entryCount) {
-					fail(new Error(`Backup archive entry count mismatch: expected ${zipFile.entryCount}, read ${entries}`));
+					fail(new ArchiveIntegrityError(`ZIP archive entry count mismatch: expected ${zipFile.entryCount}, read ${entries}`));
 					return;
 				}
 				settled = true;
@@ -189,16 +201,22 @@ export async function validateZipFile(
 			zipFile.on('entry', (entry: yauzl.Entry) => {
 				if (settled) return;
 				entries += 1;
+				try {
+					checkEntry?.(entry);
+				} catch (error) {
+					fail(error as Error);
+					return;
+				}
 				if (entry.isEncrypted()) {
-					fail(new Error(`Backup archive contains an encrypted entry: ${entry.fileName}`));
+					fail(new Error(`ZIP archive contains an encrypted entry: ${entry.fileName}`));
 					return;
 				}
 
-				if (entry.fileName.endsWith('/')) {
-					if (entry.uncompressedSize !== 0 || entry.compressedSize !== 0 || entry.crc32 !== 0) {
-						fail(new Error(`Invalid directory entry in backup archive: ${entry.fileName}`));
-						return;
-					}
+				if (entry.fileName.endsWith('/') && (entry.uncompressedSize !== 0 || entry.crc32 !== 0)) {
+					fail(new Error(`Invalid ZIP directory entry: ${entry.fileName}`));
+					return;
+				}
+				if (entry.fileName.endsWith('/') && entry.compressedSize === 0) {
 					try {
 						onProgress?.({ processedBytes, entries });
 					} catch (error) {
@@ -214,7 +232,9 @@ export async function validateZipFile(
 						return;
 					}
 					if (streamError || !stream) {
-						fail(new Error(`Could not read backup entry ${entry.fileName}: ${streamError?.message || 'Unknown ZIP error'}`));
+						const message = `Could not read ZIP entry ${entry.fileName}: ${streamError?.message || 'Unknown ZIP error'}`;
+						const corrupt = /^(unexpected EOF|invalid local file header signature|file data overflows file bounds)/.test(streamError?.message ?? '');
+						fail(corrupt ? new ArchiveIntegrityError(message) : new Error(message));
 						return;
 					}
 					activeStream = stream;
@@ -231,7 +251,7 @@ export async function validateZipFile(
 					const resetStreamTimeout = () => {
 						clearStreamTimeout();
 						streamTimeout = setTimeout(() => {
-							fail(new Error(`Timed out while validating backup entry: ${entry.fileName}`));
+							fail(new Error(`Timed out while validating ZIP entry: ${entry.fileName}`));
 						}, ZIP_ENTRY_INACTIVITY_TIMEOUT_MS);
 						activeStreamTimeout = streamTimeout;
 					};
@@ -248,13 +268,13 @@ export async function validateZipFile(
 					});
 					stream.once('error', (error) => {
 						clearStreamTimeout();
-						fail(new Error(`Could not decompress backup entry ${entry.fileName}: ${error.message}`));
+						fail(new ArchiveIntegrityError(`Could not decompress ZIP entry ${entry.fileName}: ${error.message}`));
 					});
 					stream.once('close', () => {
 						clearStreamTimeout();
 						if (activeStream === stream) activeStream = null;
 						if (!streamEnded && !settled) {
-							fail(new Error(`Backup entry closed before it was fully read: ${entry.fileName}`));
+							fail(new ArchiveIntegrityError(`ZIP entry closed before it was fully read: ${entry.fileName}`));
 						}
 					});
 					stream.once('end', () => {
@@ -263,7 +283,7 @@ export async function validateZipFile(
 						if (activeStream === stream) activeStream = null;
 						if (settled) return;
 						if (((entryCrc ?? 0) >>> 0) !== (entry.crc32 >>> 0)) {
-							fail(new Error(`CRC mismatch in backup entry: ${entry.fileName}`));
+							fail(new ArchiveIntegrityError(`CRC mismatch in ZIP entry: ${entry.fileName}`));
 							return;
 						}
 						zipFile.readEntry();
@@ -276,16 +296,28 @@ export async function validateZipFile(
 	});
 }
 
+export function assertSafeFileName(name: string) {
+	if (typeof name !== 'string' || !name || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(name)
+		|| /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)) {
+		throw new Error(`Invalid file name: ${name}`);
+	}
+}
+
+function checkInstallEntry(entry: yauzl.Entry) {
+	if (((entry.externalFileAttributes >>> 16) & fs.constants.S_IFMT) === fs.constants.S_IFLNK) {
+		throw new Error(`Archive contains a symbolic link: ${entry.fileName}`);
+	}
+	for (const part of entry.fileName.replace(/\/$/, '').split('/')) assertSafeFileName(part);
+}
+
 export async function unzipFile(targetPath: string, destinationPath: string) {
-	return new Promise((resolve, reject) => {
-		extract(targetPath, { dir: destinationPath })
-			.then(() => {
-				log.info(`Unzipped to ${destinationPath}`);
-				resolve(undefined);
-			})
-			.catch((err) => {
-				log.error(`Error unzipping file: ${err}`);
-				reject(err);
-			});
+	const names = new Set<string>();
+	await validateZipFile(targetPath, undefined, undefined, entry => {
+		checkInstallEntry(entry);
+		const name = entry.fileName.replace(/\/$/, '').toLowerCase();
+		if (names.has(name)) throw new Error(`Duplicate ZIP entry: ${entry.fileName}`);
+		names.add(name);
 	});
+	// Enforce the link restriction in the extractor as well, before it creates any link.
+	await extract(targetPath, { dir: destinationPath, onEntry: checkInstallEntry });
 }
