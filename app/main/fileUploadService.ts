@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { IPC_EVENTS, type FileUploadState } from '@/events';
 import { getInstallTarget, isSameFile } from '@/fileDataIdentity';
 import { inspectUpload } from '@/main/fileDataUtility';
-import { SERVER_EXISTING_FILES_ENDPOINT, SERVER_UPLOADS_ENDPOINT } from '@/main/serverEndpoints';
+import type { AddonCatalog } from '@/main/addonCatalog';
+import { SERVER_UPLOADS_ENDPOINT } from '@/main/serverEndpoints';
 import { zipFile } from '@/main/zipHandler';
 
 const FILE_UPLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -19,7 +20,7 @@ const FILE_UPLOAD_METADATA_HEADER_NAME = 'x-rg-file-upload-metadata';
 
 type FileUploadServiceOptions = {
 	getAuthToken: () => unknown;
-	onCatalogChange: (files: FileData[]) => void;
+	catalog: AddonCatalog;
 	getMainWindow: () => BrowserWindow | null;
 	getRelativePath: () => string | null | undefined;
 	tempDirectory: string;
@@ -42,17 +43,10 @@ function getUploadResponseErrorCode(responseBody: string): string | null {
 	}
 }
 
-function deduplicateFileData(files: FileData[]): FileData[] {
-	return files.filter((file, index) => files.findIndex(candidate => isSameFile(candidate, file)) === index);
-}
-
 /** Owns file selection, preparation, compression, upload, and progress publication. */
 export default class FileUploadService {
 	private readonly fileUploadStates = new Map<string, FileUploadState>();
 	private readonly activeFileUploads = new Map<string, FileData>();
-	private knownUploadedFiles: FileData[] = [];
-	private catalogRevision = 0;
-	private latestList: Promise<{ files: FileData[] }> | null = null;
 	private readonly tempDirectory: string;
 	private readonly uploadTempRoot: string;
 	private readonly fileDataTempRoot: string;
@@ -63,14 +57,6 @@ export default class FileUploadService {
 		this.fileDataTempRoot = path.resolve(this.tempDirectory, 'file-data');
 
 		ipcMain.handle(IPC_EVENTS.PUSHER_UPLOADS_STATE_GET, () => Array.from(this.fileUploadStates.values()));
-		ipcMain.handle(IPC_EVENTS.UPDATER_FETCH_FILES_LIST, async () => {
-			try {
-				return await this.fetchUploadedFilesData();
-			} catch (error) {
-				log.error('Error fetching files data:', error);
-				return undefined;
-			}
-		});
 		ipcMain.on(IPC_EVENTS.PUSHER_OPEN_FOLDER_DIALOG, () => void this.selectAndUploadPath('openDirectory'));
 		ipcMain.on(IPC_EVENTS.PUSHER_OPEN_FILE_DIALOG, () => void this.selectAndUploadPath('openFile'));
 	}
@@ -87,15 +73,6 @@ export default class FileUploadService {
 				log.warn('Could not clean abandoned upload temporary files:', tempRoot, error);
 			}
 		}
-	}
-
-	handlePublishedFile(fileData: FileData): void {
-		this.publishUploadedFile(fileData);
-	}
-
-	handleDeletedFile(fileData: FileData): void {
-		this.replaceCatalog(this.knownUploadedFiles.filter(file =>
-			!isSameFile(file, fileData) || file.publicationId !== fileData.publicationId));
 	}
 
 	private async selectAndUploadPath(property: 'openDirectory' | 'openFile'): Promise<void> {
@@ -148,10 +125,7 @@ export default class FileUploadService {
 			const fileData: FileData = {
 				...content, relativePath, displayName: path.basename(sourcePath), timestamp: stats.mtimeMs / 1000,
 			};
-			await this.fetchUploadedFilesData();
-			if (this.knownUploadedFiles.some(file => isSameFile(file, fileData))) {
-				throw new Error('This exact file is already uploaded.');
-			}
+			await this.options.catalog.checkForDuplicate(fileData);
 			const target = getInstallTarget(fileData);
 			if (Array.from(this.activeFileUploads.values()).some(file => getInstallTarget(file) === target)) {
 				throw new Error('An upload for this destination is already in progress.');
@@ -199,76 +173,30 @@ export default class FileUploadService {
 		this.publishFileUploadState({ ...currentState, ...update });
 	}
 
-	private replaceCatalog(files: FileData[]): void {
-		this.catalogRevision++;
-		this.knownUploadedFiles = files;
-		this.options.onCatalogChange(files);
-	}
-
-	private publishUploadedFile(fileData: FileData): void {
-		const target = getInstallTarget(fileData);
-		this.replaceCatalog([...this.knownUploadedFiles.filter(file => getInstallTarget(file) !== target), fileData]);
-		this.notifyPublished(fileData);
-	}
-
-	private notifyPublished(fileData: FileData) {
-		const window = this.options.getMainWindow();
-		if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-		try {
-			window.webContents.send(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK, fileData);
-		} catch (error) {
-			log.warn('Could not send the published file to the window', error);
-		}
-	}
-
-	private fetchUploadedFilesData(): Promise<{ files: FileData[] }> {
-		const revision = this.catalogRevision;
-		const request: Promise<{ files: FileData[] }> = net.fetch(SERVER_EXISTING_FILES_ENDPOINT, {
-			method: 'GET',
-			cache: 'no-store',
-			headers: { Authorization: `Bearer ${this.options.getAuthToken()}` },
-		}).then(async response => {
-			if (!response.ok) throw new Error(`Could not check uploaded files: HTTP ${response.status}`);
-			const data = await response.json() as { files?: FileData[] };
-			if (!Array.isArray(data.files)) throw new Error('Invalid uploaded files response');
-			// An overlapping refresh or a socket event may have overtaken this snapshot.
-			if (this.latestList !== request) {
-				await this.latestList;
-				return { files: this.knownUploadedFiles };
-			}
-			if (revision !== this.catalogRevision) return this.fetchUploadedFilesData();
-			this.replaceCatalog(deduplicateFileData(data.files));
-			return { files: this.knownUploadedFiles };
-		});
-		this.latestList = request;
-		return request;
-	}
-
-	private async waitForUploadedFileConfirmation(fileData: FileData): Promise<FileData | null> {
+	private async waitForUploadedFileConfirmation(fileData: FileData): Promise<boolean> {
+		const { catalog } = this.options;
+		const confirmed = () => catalog.files.some(file => isSameFile(file, fileData));
 		const deadline = Date.now() + FILE_UPLOAD_CONFIRMATION_TIMEOUT_MS;
-		let lastFetchError: unknown;
-
-		do {
-			const knownFile = this.knownUploadedFiles.find(file => isSameFile(file, fileData));
-			if (knownFile) return knownFile;
-
-			try {
-				await this.fetchUploadedFilesData();
-				const fetchedFile = this.knownUploadedFiles.find(file => isSameFile(file, fileData));
-				if (fetchedFile) return fetchedFile;
-			} catch (error) {
-				lastFetchError = error;
+		// Bound the wait even if a confirmation request is still in flight.
+		let timer: ReturnType<typeof setTimeout>;
+		const timeout = new Promise<void>(resolve => {
+			timer = setTimeout(resolve, FILE_UPLOAD_CONFIRMATION_TIMEOUT_MS);
+		});
+		try {
+			while (!confirmed() && Date.now() < deadline) {
+				try {
+					await Promise.race([catalog.confirmUpload(fileData), timeout]);
+				} catch (error) {
+					log.warn('Could not confirm the upload', error);
+				}
+				const remaining = deadline - Date.now();
+				if (confirmed() || remaining <= 0) break;
+				await new Promise(resolve => setTimeout(resolve, Math.min(FILE_UPLOAD_CONFIRMATION_INTERVAL_MS, remaining)));
 			}
-
-			const remainingTime = deadline - Date.now();
-			if (remainingTime <= 0) break;
-			await new Promise(resolve => setTimeout(resolve, Math.min(FILE_UPLOAD_CONFIRMATION_INTERVAL_MS, remainingTime)));
-		} while (Date.now() < deadline);
-
-		if (lastFetchError) {
-			log.warn('Could not query the server while confirming an upload after its connection closed:', lastFetchError);
+			return confirmed();
+		} finally {
+			clearTimeout(timer);
 		}
-		return null;
 	}
 
 	private async compress(source: string, archive: string, uploadId: string) {
@@ -356,14 +284,13 @@ export default class FileUploadService {
 				});
 
 				void this.waitForUploadedFileConfirmation(fileData)
-					.then((confirmedFile) => {
+					.then(confirmed => {
 						if (settled) return;
-						if (!confirmedFile) {
+						if (!confirmed) {
 							finish(unconfirmed);
 							return;
 						}
 						log.info('Upload confirmed by the server after its HTTP connection closed:', filePath);
-						if (this.knownUploadedFiles.includes(confirmedFile)) this.notifyPublished(confirmedFile);
 						finish();
 					})
 					.catch(() => finish(unconfirmed));
@@ -429,10 +356,7 @@ export default class FileUploadService {
 					}
 					// HTTP success is historical. Only a fresh server list can tell us if this
 					// upload is still current after a disconnect or a subsequent replacement.
-					void this.fetchUploadedFilesData().then(({ files }) => {
-						const current = files.find(file => isSameFile(file, fileData));
-						if (current && this.knownUploadedFiles.includes(current)) this.notifyPublished(current);
-					}).catch(error => log.warn('Could not refresh after successful upload', error));
+					void this.options.catalog.refresh().catch(error => log.warn('Could not refresh after successful upload', error));
 					finish();
 				});
 			});

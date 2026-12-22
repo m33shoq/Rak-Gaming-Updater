@@ -99,6 +99,22 @@
 // Paths are relative to this document. Server references are relative to RakGamingUpdater-Server/src.
 const flows = [
   {
+    group: 'Add-ons', id: 'catalog', title: 'Sync available packages',
+    summary: 'The server publishes packages. Electron keeps one local list for both the installer and Vue. Reading the server list uses memory and adds no GCS listings.',
+    steps: [
+      ['Open the updater', 'Vue subscribes first, then asks Electron for the current list. Electron refreshes from the server on connection and reconnect.',
+       'Connection fails', 'Keep the last accepted list. A later refresh can recover a missed publication or deletion.'],
+      ['Apply server changes', 'A publication replaces the package at the same Windows path. A deletion applies to the specific publication the admin saw.',
+       'Rollback or delayed delete', 'An older file date is valid. A late deletion cannot remove a newer listing, even if the package contents match.'],
+      ['Accept one list', 'Manual refresh, reconnect and successful uploads refresh the shared catalog. Use the latest request when refreshes overlap.',
+       'A socket update overtakes a read', 'Discard the stale response. Read the server list again to recover any other changes missed while disconnected.'],
+      ['Update both tabs', 'Retire missing downloads and send the accepted list to Vue. Keep unchanged rows and progress. Check new and changed packages.',
+       'Manual Refresh or WoW folder change', 'Recheck all packages on disk so local edits are visible. Repeated lists alone do not trigger full disk scans.'],
+    ],
+    files: ['main/addonCatalog.ts', 'main/fileManagement.ts', 'renderer/store/UploadedFilesStore.ts', '../scripts/addonInstallation.test.mjs'],
+    server: 'services/uploadCatalog.ts',
+  },
+  {
     group: 'Add-ons', id: 'install', title: 'Download and install',
     summary: 'Downloads can overlap. Installs run one at a time. The WoW folder stays locked until the last job finishes cleanup.',
     steps: [
@@ -126,6 +142,8 @@ const flows = [
     steps: [
       ['Prepare a private copy', 'Copy the ZIP or compress the selected file or folder. Inspect and send the same snapshot even if the original changes.',
        'More than one top-level entry', 'The first file or folder alphabetically is the primary entry. Replace it and merge the other folders. ZIP order has no effect.'],
+      ['Check for duplicates', 'Reject an exact server match before sending the ZIP. If a deletion was missed, remove only the stale listing so it cannot confirm this upload.',
+       'Uploading from the WoW folder', 'Auto-update stays active. A separate catalog refresh, a new publication or an install already in progress can still replace local edits.'],
       ['Reserve one destination', 'After admin and header checks, lock the Windows install path before reading the ZIP. Other paths stay available.',
        'Concurrent change or aborted transfer', 'Reject competing uploads and deletes. Release the lock if the transfer fails. Only the exact listing the admin saw can be deleted.'],
       ['Validate the snapshot', 'Check the primary CRC. Compute a fingerprint of every name and file, including for older clients. Accept ZIP32 up to 50 MiB compressed and 512 MiB expanded.',
@@ -134,10 +152,10 @@ const flows = [
        'Storage cannot confirm the write', 'Keep the lock and previous listing. Retry metadata checks with delays from 2 to 30 s. On restart, restore the newest stored object per destination.'],
       ['Switch the listing', 'Update the in-memory catalog and notify clients. Remove old versions and cached copies. Retry cleanup on replacement or deletion, oldest first.',
        'Discord runs separately', 'Retry transient failures up to three attempts. Send a link for large files. Retirement or restart stops retries. Delivery failure leaves the download live.'],
-      ['Confirm the result', 'Refresh from the server’s in-memory catalog. Ignore stale replies. An explicit failure ends the attempt.',
-       'Ambiguous response', 'Poll every 2 s for up to 2 min. If still unresolved, show “Upload unconfirmed”. A matching event or reconnect list clears the status.'],
+      ['Confirm the result', 'Refresh the shared catalog after success. A late upload reply cannot republish a package another admin replaced. An explicit failure ends the attempt.',
+       'Ambiguous response', 'Check every 2 s for up to 2 min. Only the exact uploaded package can be published by this check. A later match clears the unconfirmed status.'],
     ],
-    files: ['main/fileUploadService.ts', 'renderer/components/TabPusher.vue', 'fileDataIdentity.ts', 'renderer/store/UploadedFilesStore.ts'],
+    files: ['main/fileUploadService.ts', 'main/addonCatalog.ts', 'renderer/components/TabPusher.vue', 'fileDataIdentity.ts', 'renderer/store/UploadedFilesStore.ts'],
     server: 'server.ts, services/uploadCatalog.ts, utility/uploadArchive.ts, api/GCS_API.ts, utility/discordWebhook.ts',
   },
   {
@@ -149,7 +167,7 @@ const flows = [
       ['Start the desktop app', 'Read saved settings and account details. Apply the launch visibility preference and connect with the saved app token.',
        'No usable account', 'Show sign-in. Admin upload and status views require the admin role. The server checks access independently.'],
       ['Establish a socket session', 'On connection, update the account state and refresh files, status information, backup eligibility and release checks.',
-       'Disconnect or connection error', 'Refresh the catalog on reconnect. Retire missing downloads even if a deletion event was missed. Older responses cannot overwrite a newer list.'],
+       'Disconnect or connection error', 'Electron refreshes the catalog on reconnect. The installer and both add-on tabs recover missed changes together.'],
       ['Authorize Warcraft Logs', 'Refresh the WCL session for the current connection. A change in access invalidates previously cached review data.',
        'Public access or refresh failure', 'Offer authorization for private reports. Preserve saved credentials on transient failure and ignore superseded callbacks.'],
       ['Hide or quit', 'Closing can hide the app to the tray. Normal quit waits for live add-on moves or rollback, then destroys the detached timeline.',

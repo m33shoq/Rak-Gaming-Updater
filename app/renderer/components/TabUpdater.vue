@@ -26,14 +26,14 @@ const autoUpdate = getElectronStoreRef('autoUpdate', false)
 
 const fileRequestCooldown = ref(false);
 
-async function RefreshFiles() {
+function RefreshFiles() {
 	fileRequestCooldown.value = true;
 	setTimeout(() => {
 		fileRequestCooldown.value = false;
 	}, 5000); // Cooldown for 5 second
 
 	log.info('Refreshing files...');
-	await uploadedFilesStore.fetchFiles()
+	uploadedFilesStore.fetchFiles()
 }
 
 </script>

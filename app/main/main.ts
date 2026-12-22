@@ -25,6 +25,7 @@ import { registerRendererStoreSync } from '@/main/rendererStoreSync';
 import { registerReviewSyncPrototypeIpc } from '@/main/reviewSyncPrototype';
 import TimelineWindowController from '@/main/timelineWindowController';
 import FileUploadService from '@/main/fileUploadService';
+import { AddonCatalog } from '@/main/addonCatalog';
 import WclRequestTransport, {
 	normalizeWclFightRequest,
 	normalizeWclReportCode,
@@ -402,8 +403,17 @@ const appUpdateService = new AppUpdateService({
 	},
 });
 
+const addonCatalog = new AddonCatalog((files, rescan) => {
+	fileManagementService.reconcileCatalog(files);
+	mainWindowWrapper.webContents?.send(IPC_EVENTS.UPDATER_CATALOG_CHANGED, files, rescan);
+});
+
+function refreshAddonCatalog(rescan = false) {
+	void addonCatalog.refresh(rescan).catch(error => log.error('Could not refresh the add-on catalog', error));
+}
+
 const fileUploadService = new FileUploadService({
-	onCatalogChange: files => fileManagementService.reconcileCatalog(files),
+	catalog: addonCatalog,
 	getAuthToken: () => store.get('authToken'),
 	getMainWindow: () => mainWindow,
 	getRelativePath: () => store.get('relativePath') as string | null | undefined,
@@ -1280,6 +1290,11 @@ ipcMain.handle(IPC_EVENTS.LOGIN_SEND_CREDENTIALS, async (event, { username, pass
 	}
 });
 
+ipcMain.on(IPC_EVENTS.UPDATER_REQUEST_CATALOG, (event, refresh: boolean) => {
+	if (refresh) refreshAddonCatalog(true);
+	else event.reply(IPC_EVENTS.UPDATER_CATALOG_CHANGED, addonCatalog.files);
+});
+
 ipcMain.handle(IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE, (event, serverFile) => {
 	return fileManagementService.readInstallationStatus(() => shouldDownloadFile(serverFile));
 });
@@ -1310,6 +1325,7 @@ ipcMain.on(IPC_EVENTS.UPDATER_DOWNLOAD_FILE, async (event, fileData) => {
 socket.on(SOCKET_EVENTS.SOCKET_CONNECTED, () => {
 	isWclSocketReady = false;
 	const connectionID = socket.id;
+	refreshAddonCatalog();
 	void appUpdateService.checkForUpdates('server connection');
 	log.info('Connected to server');
 	BrowserWindow.getAllWindows().forEach(window => {
@@ -1398,7 +1414,7 @@ socket.on(SOCKET_EVENTS.SOCKET_DISCONNECTED, (reason, details) => {
 
 socket.on(SOCKET_EVENTS.UPDATER_NEW_FILE, (fileData) => {
 	log.info('New file:', fileData);
-	fileUploadService.handlePublishedFile(fileData);
+	addonCatalog.publish(fileData);
 });
 
 socket.on(SOCKET_EVENTS.UPDATER_FILE_NOT_FOUND, (fileData) => {
@@ -1407,8 +1423,7 @@ socket.on(SOCKET_EVENTS.UPDATER_FILE_NOT_FOUND, (fileData) => {
 
 socket.on(SOCKET_EVENTS.UPDATER_FILE_DELETED, (fileData) => {
 	log.info('File deleted:', fileData);
-	fileUploadService.handleDeletedFile(fileData);
-	mainWindow?.webContents.send(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK, fileData);
+	addonCatalog.remove(fileData);
 });
 
 ipcMain.on(IPC_EVENTS.PUSHER_FILE_DELETE, (event, fileData) => {

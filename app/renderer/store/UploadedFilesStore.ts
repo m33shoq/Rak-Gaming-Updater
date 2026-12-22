@@ -21,21 +21,6 @@ interface FileDataInfo extends FileData {
 	downloadError?: string;
 }
 
-// const dummyFileData = {
-// 	fileName: 'xxxxxxxxxxxx',
-// 	displayName: 'xxxxxxxxxxxx',
-// 	hash: 'xxxxxxxxxxxx',
-// 	relativePath: 'xxxxxxxxxxxx',
-// 	timestamp: 1346789,
-// 	lastPacketTimestamp: 0,
-// 	shouldDownload: false,
-// 	downloadReason: 'Checking...',
-// 	percentDownloaded: 0,
-// 	isFullyDownloaded: false,
-// } as FileDataInfo;
-
-// const dummyFileDataArray = [dummyFileData, dummyFileData, dummyFileData, dummyFileData, dummyFileData, dummyFileData, dummyFileData, dummyFileData]
-
 function isWithin10Seconds(timestamp?: number): boolean {
 	if (!timestamp) return false; // If timestamp is undefined or null, return false
 	const now = Date.now();
@@ -72,10 +57,6 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 
 	const getFiles = computed(() => files.value);
 	const getUploads = computed(() => uploads.value);
-	const getLastPacketTimestamp = computed(() => (file: FileData) => {
-		const fileData = files.value.find((f) => isSameFile(f, file));
-		return fileData ? fileData.lastPacketTimestamp : undefined;
-	});
 	const getShouldDownload = computed(() => (file: FileData) => {
 		const fileData = files.value.find((f) => isSameFile(f, file));
 		if (!fileData) return false;
@@ -90,55 +71,21 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 		return file.downloadReason || DOWNLOAD_REASON_CHECKING;
 	});
 
-
-	const setFiles = async (newFiles: FileData[]) => {
-		const uniqueFiles = newFiles.filter((file, index) => (
-			newFiles.findIndex(candidate => isSameFile(candidate, file)) === index
-		));
-		files.value = uniqueFiles.map(file => ({
-			...file,
-			lastPacketTimestamp: 0,
-			shouldDownload: false,
-			downloadReason: DOWNLOAD_REASON_CHECKING,
-			percentDownloaded: 0,
-			isFullyDownloaded: false
-		}));
-		// A reconnect can be the first confirmation after a missed socket event.
+	// Electron decides which publications are current. Keep local progress
+	// when the same package is listed again, including after a server restart.
+	const setFiles = async (catalog: FileData[], rescan = false) => {
+		const previous = files.value;
+		files.value = catalog.map(file => {
+			const row = previous.find(current => isSameFile(current, file));
+			return row ? Object.assign(row, file) : { ...file };
+		});
 		for (const { id, fileData } of uploads.value) {
-			if (fileData && uniqueFiles.some(file => isSameFile(file, fileData))) mergeUpload(id);
+			if (fileData && catalog.some(file => isSameFile(file, fileData))) mergeUpload(id);
 		}
 		for (const file of files.value) {
-			if (!files.value.includes(file)) continue;
-			await checkDownloadStatus(file).catch((err) => {
-				log.error('Error checking download status for file:', file, err);
-			});
+			if (!files.value.includes(file) || (!rescan && previous.includes(file))) continue;
+			await checkDownloadStatus(file);
 		}
-	};
-	const addFile = (file: FileData) => {
-		const existing = files.value.find(row => isSameFile(row, file));
-		if (existing) {
-			existing.publicationId = file.publicationId;
-			existing.timestamp = file.timestamp;
-			return;
-		}
-		const fileData: FileDataInfo = {
-			...file,
-			lastPacketTimestamp: 0,
-			shouldDownload: false,
-			downloadReason: DOWNLOAD_REASON_CHECKING,
-			percentDownloaded: 0,
-			isFullyDownloaded: false
-		};
-		// The upload HTTP response can arrive before the old file's deletion event.
-		const target = getInstallTarget(fileData);
-		files.value = files.value.filter(existing => getInstallTarget(existing) !== target);
-		files.value.push(fileData);
-		checkDownloadStatus(fileData).catch((err) => {
-			log.error('Error checking download status for file:', fileData, err);
-		});
-	};
-	const deleteFile = (file: FileData) => {
-		files.value = files.value.filter(f => !isSameFile(f, file) || f.publicationId !== file.publicationId);
 	};
 	const updateLastPacketInfo = (file: FileData, percent: number, timestamp: number) => {
 		const foundFile = files.value.find(f => isSameFile(f, file));
@@ -207,14 +154,7 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 			log.warn('File not found in store:', file);
 		}
 	};
-	let refreshNumber = 0;
-	const fetchFiles = async () => {
-		const request = ++refreshNumber;
-		log.info('Fetching files data from API...');
-		const filesData = await ipc.invoke(IPC_EVENTS.UPDATER_FETCH_FILES_LIST);
-		log.info('Files data fetched:', filesData);
-		if (request === refreshNumber && filesData?.files) await setFiles(filesData.files);
-	};
+	const fetchFiles = () => ipc.send(IPC_EVENTS.UPDATER_REQUEST_CATALOG, true);
 	const downloadFile = async (file: FileData) => {
 		log.info('Downloading file:', file);
 		const target = getInstallTarget(file);
@@ -260,12 +200,6 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 			}, 5000));
 		}
 	};
-	const mergePublishedFile = (file: FileData) => {
-		for (const upload of uploads.value) {
-			if (upload.fileData && isSameFile(upload.fileData, file)) mergeUpload(upload.id);
-		}
-		addFile(file);
-	};
 	const dismissUpload = (uploadId: string) => {
 		const timer = completedUploadTimers.get(uploadId);
 		if (timer) clearTimeout(timer);
@@ -273,9 +207,10 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 		uploads.value = uploads.value.filter(upload => upload.id !== uploadId);
 	};
 
-	ipc.on(IPC_EVENTS.SOCKET_CONNECTED_CALLBACK, async () => {
-		fetchFiles();
+	ipc.on(IPC_EVENTS.UPDATER_CATALOG_CHANGED, (_event, catalog: FileData[], rescan: boolean) => {
+		void setFiles(catalog, rescan).catch(error => log.error('Could not check installed add-ons', error));
 	});
+	ipc.send(IPC_EVENTS.UPDATER_REQUEST_CATALOG);
 
 	ipc.on(IPC_EVENTS.UPDATER_FILE_CHUNK_RECEIVED_CALLBACK, (event, fileData: FileData, percent: number) => {
 		updateLastPacketInfo(fileData, percent, Date.now());
@@ -307,16 +242,6 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 		log.info('File not found:', fileData);
 	});
 
-	ipc.on(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK, async (event, fileData: FileData) => {
-		log.info('New file received:', fileData);
-		mergePublishedFile(fileData);
-	});
-
-	ipc.on(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK, (event, fileData: FileData) => {
-		log.info('File deleted:', fileData);
-		deleteFile(fileData);
-	});
-
 	ipc.on(IPC_EVENTS.PUSHER_UPLOAD_STATE_CALLBACK, (event, upload: FileUploadState) => {
 		updateUploadState(upload);
 	});
@@ -335,17 +260,11 @@ export const useUploadedFilesStore = defineStore('UploadedFiles', () => {
 
 		getFiles,
 		getUploads,
-		getLastPacketTimestamp,
 		getShouldDownload,
 		getDownloadStatusText,
 
 		setFiles,
-		addFile,
-		deleteFile,
-		updateLastPacketInfo,
-		checkDownloadStatus,
 		checkDownLoadStatusForAll,
-		setIsFullyDownloaded,
 		fetchFiles,
 		downloadFile,
 		updateUploadState,

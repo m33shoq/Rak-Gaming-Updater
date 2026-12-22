@@ -49,6 +49,7 @@ after(async () => {
 	await fs.rm(root, { recursive: true, force: true });
 });
 const { installArchive, getInstallDirectory } = await vite.ssrLoadModule('/main/addonInstallation.ts');
+const { AddonCatalog } = await vite.ssrLoadModule('/main/addonCatalog.ts');
 const { FileManagementService } = await vite.ssrLoadModule('/main/fileManagement.ts');
 const { inspectUpload, matchesInstallation } = await vite.ssrLoadModule('/main/fileDataUtility.ts');
 const { isSameFile } = await vite.ssrLoadModule('/fileDataIdentity.ts');
@@ -165,7 +166,7 @@ test('the updater allows manual retry after download failure and protects inelig
 	globalThis.store = { get: async () => false };
 	globalThis.ipc = {
 		on: (channel, callback) => callbacks.set(channel, callback),
-		send: channel => sent.push(channel),
+		send: channel => { if (channel === IPC_EVENTS.UPDATER_DOWNLOAD_FILE) sent.push(channel); },
 		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [eligible, 'check'] : [],
 	};
 	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
@@ -180,7 +181,7 @@ test('the updater allows manual retry after download failure and protects inelig
 	assert.equal(files.files[0].downloadError, undefined);
 	assert.deepEqual(sent, [IPC_EVENTS.UPDATER_DOWNLOAD_FILE, IPC_EVENTS.UPDATER_DOWNLOAD_FILE]);
 	eligible = false;
-	await files.setFiles([fileData]);
+	await files.setFiles([fileData], true);
 	callbacks.get(IPC_EVENTS.UPDATER_FILE_ERROR_CALLBACK)(null, fileData, 'Late error');
 	assert.equal(files.getShouldDownload(fileData), false);
 });
@@ -197,7 +198,7 @@ test('auto-update chooses the newest version per install path and respects manua
 	globalThis.store = { get: async () => true };
 	globalThis.ipc = {
 		on: (channel, callback) => callbacks.set(channel, callback),
-		send: (channel, file) => sent.push(file.hash),
+		send: (channel, file) => { if (channel === IPC_EVENTS.UPDATER_DOWNLOAD_FILE) sent.push(file.hash); },
 		invoke: async (channel, file) => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE
 			? [file.hash !== installed, 'check'] : [],
 	};
@@ -387,27 +388,63 @@ test('folder controls ignore stale initial lock state and preserve the path on c
 	assert.equal(removed, 'sub');
 });
 
-test('a replacement event removes older rows before a delayed deletion and keeps sibling add-ons', async t => {
-	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+test('socket replacements supersede older rows, including rollback and late deletes', async () => {
 	const { fileData } = await fixture();
 	const sibling = { ...fileData, fileName: 'Sibling' };
 	const replacement = { ...fileData, fileName: 'ADDON', relativePath: './addons/', timestamp: 1, hash: 'other' };
+	const catalog = new AddonCatalog(() => {});
+	host.fetch = async () => Response.json({ files: [fileData, fileData, sibling] });
+	await catalog.refresh();
+	assert.deepEqual(catalog.files, [fileData, sibling]);
+	catalog.publish(replacement);
+	assert.deepEqual(catalog.files, [sibling, replacement]);
+	catalog.remove(fileData);
+	catalog.publish({ ...replacement, publicationId: 'rollback' });
+	catalog.remove({ ...replacement, publicationId: 'before' });
+	assert.deepEqual(catalog.files, [sibling, { ...replacement, publicationId: 'rollback' }]);
+});
+
+test('internal refreshes reach Vue, preserve progress and check only changed packages', async t => {
+	const { useUploadedFilesStore } = await vite.ssrLoadModule('/renderer/store/UploadedFilesStore.ts');
+	const { fileData } = await fixture();
 	const callbacks = new Map();
+	const checks = [];
+	const requested = [];
 	globalThis.store = { get: async () => false };
 	globalThis.ipc = {
-		on: (channel, callback) => callbacks.set(channel, callback),
-		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [true, 'update'] : [],
+		on: (key, listener) => callbacks.set(key, listener),
+		send: (...args) => requested.push(args),
+		invoke: async (key, file) => {
+			if (key !== IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE) return [];
+			checks.push(file.fileName);
+			return [true, 'update'];
+		},
 	};
 	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
-	const files = useUploadedFilesStore(createPinia());
-	await files.setFiles([fileData, sibling]);
-	await callbacks.get(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK)(null, replacement);
-	assert.deepEqual(files.files.map(f => f.fileName), ['Sibling', 'ADDON']);
-	callbacks.get(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK)(null, fileData);
-	await callbacks.get(IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK)(null, { ...replacement, publicationId: 'rollback' });
-	callbacks.get(IPC_EVENTS.UPDATER_FILE_DELETED_CALLBACK)(null, { ...replacement, publicationId: 'before' });
-	assert.deepEqual(files.files.map(f => f.fileName), ['Sibling', 'ADDON']);
-	assert.equal(files.files[1].publicationId, 'rollback');
+	const view = useUploadedFilesStore(createPinia());
+	assert.deepEqual(requested, [[IPC_EVENTS.UPDATER_REQUEST_CATALOG]]);
+	const catalog = new AddonCatalog((files, rescan) => callbacks.get(IPC_EVENTS.UPDATER_CATALOG_CHANGED)(null, files, rescan));
+	const entries = Array.from({ length: 10 }, (_, i) => ({ ...fileData, fileName: 'Addon' + i }));
+	host.fetch = async () => Response.json({ files: entries });
+	await catalog.refresh();
+	await new Promise(resolve => setImmediate(resolve));
+	const stable = view.files[0];
+	callbacks.get(IPC_EVENTS.UPDATER_FILE_CHUNK_RECEIVED_CALLBACK)(null, entries[0], 46);
+	for (let i = 0; i < 5; i++) await catalog.refresh();
+	entries[0].publicationId = 'restored';
+	entries[1].packageHash = 'different';
+	await catalog.refresh();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(view.files[0], stable);
+	assert.equal(stable.publicationId, 'restored');
+	assert.equal(stable.percentDownloaded, 46);
+	assert.equal(view.files[1].packageHash, 'different');
+	assert.deepEqual(checks, [...entries.map(file => file.fileName), 'Addon1']);
+	view.fetchFiles();
+	assert.deepEqual(requested.at(-1), [IPC_EVENTS.UPDATER_REQUEST_CATALOG, true]);
+	await catalog.refresh(true);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(checks.length, 21);
 });
 
 test('reconnect confirms a missed publication only when the full package matches', async t => {
@@ -416,7 +453,7 @@ test('reconnect confirms a missed publication only when the full package matches
 	const { fileData } = await fixture();
 	globalThis.store = { get: async () => false };
 	globalThis.ipc = {
-		on() {},
+		on() {}, send() {},
 		invoke: async channel => channel === IPC_EVENTS.UPDATER_SHOULD_DOWNLOAD_FILE ? [false, 'current'] : [],
 	};
 	t.after(() => { delete globalThis.ipc; delete globalThis.store; });
@@ -439,7 +476,7 @@ function ignoreRetentionTimers(t) {
 	});
 }
 
-async function uploadService(onCatalogChange = () => {}) {
+async function uploadService(catalog = new AddonCatalog(() => {})) {
 	const { default: FileUploadService } = await vite.ssrLoadModule('/main/fileUploadService.ts');
 	host.handlers = new Map();
 	const window = {
@@ -447,46 +484,116 @@ async function uploadService(onCatalogChange = () => {}) {
 		webContents: { isDestroyed: () => false, send: (...args) => messages.push(args) },
 	};
 	return new FileUploadService({
-		onCatalogChange, getAuthToken: () => 'test', getMainWindow: () => window,
+		catalog, getAuthToken: () => 'test', getMainWindow: () => window,
 		getRelativePath: () => 'AddOns', tempDirectory: root,
 	});
 }
 
-test('a list request started before a replacement cannot restore the retired version', async () => {
-	const service = await uploadService();
+test('a duplicate check preserves a new publication of the same ZIP while the list is in flight', async () => {
+	const { fileData } = await fixture();
+	const catalog = new AddonCatalog(() => {});
+	catalog.publish({ ...fileData, publicationId: 'old' });
+	const response = Promise.withResolvers();
+	host.fetch = () => response.promise;
+	const pending = catalog.checkForDuplicate(fileData);
+	const current = { ...fileData, publicationId: 'current' };
+	catalog.publish(current);
+	response.resolve(Response.json({ files: [] }));
+	await pending;
+	assert.deepEqual(catalog.files, [current]);
+});
+
+test('upload confirmation ignores the old version and cannot undo a newer socket event', async () => {
+	const { fileData } = await fixture();
+	const uploaded = { ...fileData, hash: 'uploaded' };
+	const newer = { ...fileData, hash: 'newer' };
+	const catalog = new AddonCatalog(() => {});
+	host.fetch = async () => Response.json({ files: [fileData] });
+	await catalog.confirmUpload(uploaded);
+	assert.deepEqual(catalog.files, []);
+	const response = Promise.withResolvers();
+	host.fetch = () => response.promise;
+	const pending = catalog.confirmUpload(uploaded);
+	catalog.publish(newer);
+	response.resolve(Response.json({ files: [uploaded] }));
+	await pending;
+	assert.deepEqual(catalog.files, [newer]);
+});
+
+test('a list started before a replacement cannot restore retired files or lose a manual check', async () => {
 	const { fileData } = await fixture();
 	const replacement = { ...fileData, hash: 'new', timestamp: 1 };
 	const older = Promise.withResolvers();
+	const snapshots = [];
+	const catalog = new AddonCatalog((files, rescan) => snapshots.push({ files, rescan }));
 	let requests = 0;
 	host.fetch = async () => ++requests === 1 ? older.promise : Response.json({ files: [replacement] });
-	const pending = host.handlers.get(IPC_EVENTS.UPDATER_FETCH_FILES_LIST)();
-	service.handleDeletedFile(fileData);
-	service.handlePublishedFile(replacement);
+	const pending = catalog.refresh(true);
+	catalog.remove(fileData);
+	catalog.publish(replacement);
 	older.resolve(Response.json({ files: [fileData] }));
-	assert.deepEqual(await pending, { files: [replacement] });
+	await pending;
+	assert.deepEqual(catalog.files, [replacement]);
 	assert.equal(requests, 2);
+	assert.deepEqual(snapshots.at(-1), { files: [replacement], rescan: true });
+	assert.ok(snapshots.every(({ files }) => !files.some(entry => entry.hash === fileData.hash)));
+});
+
+test('a failed catalog read keeps the accepted list and does not turn a later upload into a full scan', async () => {
+	const { fileData } = await fixture();
+	const updates = [];
+	const catalog = new AddonCatalog((files, rescan) => updates.push({ files, rescan }));
+	catalog.publish(fileData);
+	host.fetch = async () => Response.json({ files: null });
+	await assert.rejects(catalog.refresh(true), /Invalid uploaded files/);
+	assert.deepEqual(catalog.files, [fileData]);
+	host.fetch = async () => Response.json({ files: [] });
+	await catalog.refresh();
+	assert.deepEqual(updates, [{ files: [fileData], rescan: false }, { files: [], rescan: false }]);
+});
+
+test('a stalled confirmation cannot extend the deadline and a late catalog read still reconciles', async t => {
+	const { fileData } = await fixture();
+	const catalog = new AddonCatalog(() => {});
+	const service = await uploadService(catalog);
+	const response = Promise.withResolvers();
+	host.fetch = () => response.promise;
+	t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+	const pending = service.waitForUploadedFileConfirmation(fileData);
+	t.mock.timers.tick(120_000);
+	assert.equal(await pending, false);
+	response.resolve(Response.json({ files: [fileData] }));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(catalog.files, [fileData]);
 });
 
 for (const [statusCode, code, expected] of [
 	[503, 'UPLOAD_PUBLICATION_UNCONFIRMED', 'unconfirmed'],
 	[502, 'UPLOAD_PUBLICATION_FAILED', 'error'],
+	[409, undefined, 'error'],
 ]) {
-	test('publication response ' + code + ' reports ' + expected, async t => {
+	test('publication response ' + (code ?? statusCode) + ' reports ' + expected, async t => {
 		ignoreRetentionTimers(t);
-		const service = await uploadService();
-		const { zip } = await fixture();
+		const catalog = new AddonCatalog(() => {});
+		const service = await uploadService(catalog);
+		const { fileData, zip } = await fixture();
+		// The client missed a deletion before the admin retried the same ZIP.
+		catalog.publish({ ...fileData, publicationId: 'retired' });
 		const submitted = Promise.withResolvers();
 		host.fetch = async () => Response.json({ files: [] });
 		host.request = Object.assign(new EventEmitter(), { end: () => submitted.resolve() });
-		const poll = t.mock.method(service, 'waitForUploadedFileConfirmation', async () => null);
+		const poll = t.mock.method(catalog, 'confirmUpload');
 		messages.length = 0;
 		const pending = service.uploadPath(zip);
 		await submitted.promise;
+		t.mock.timers.enable({ apis: ['Date'] });
 		const response = Object.assign(new EventEmitter(), { statusCode });
 		host.request.emit('response', response);
-		response.emit('data', Buffer.from(JSON.stringify({ code })));
+		response.emit('data', Buffer.from(JSON.stringify({ code, error: 'Upload failed' })));
 		response.emit('end');
+		t.mock.timers.tick(120_000);
 		await pending;
+		assert.deepEqual(catalog.files, []);
 		const state = messages.filter(([event]) => event === IPC_EVENTS.PUSHER_UPLOAD_STATE_CALLBACK).at(-1)[1];
 		assert.equal(state.status, expected);
 		assert.equal(poll.mock.callCount(), expected === 'error' ? 0 : 1);
@@ -498,7 +605,8 @@ for (const [statusCode, code, expected] of [
 }
 
 test('a late upload response cannot republish a file that another admin already replaced', async t => {
-	const service = await uploadService();
+	const catalog = new AddonCatalog(() => {});
+	const service = await uploadService(catalog);
 	const { fileData, zip } = await fixture();
 	const replacement = { ...fileData, hash: 'new' };
 	const submitted = Promise.withResolvers();
@@ -509,16 +617,16 @@ test('a late upload response cannot republish a file that another admin already 
 	ignoreRetentionTimers(t);
 	const pending = service.uploadPath(zip);
 	await submitted.promise;
-	service.handlePublishedFile(fileData);
-	service.handleDeletedFile(fileData);
-	service.handlePublishedFile(replacement);
+	catalog.publish(fileData);
+	catalog.remove(fileData);
+	catalog.publish(replacement);
 	listed = [replacement];
 	const response = Object.assign(new EventEmitter(), { statusCode: 200 });
 	host.request.emit('response', response);
 	response.emit('end');
 	await pending;
-	const published = messages.filter(([type]) => type === IPC_EVENTS.UPDATER_NEW_FILE_CALLBACK);
-	assert.deepEqual(published.map(([, file]) => file.hash), [fileData.hash, replacement.hash]);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(catalog.files, [replacement]);
 });
 
 test('multi-root packages track companion-only changes', async () => {
@@ -589,7 +697,7 @@ test('empty folders never submit replacements', async t => {
 test('a reconnect listing retires a download even when the socket missed its delete', async () => {
 	const { wow, fileData, zip, read } = await fixture();
 	const service = new FileManagementService(new EventEmitter());
-	await uploadService(files => service.reconcileCatalog(files));
+	const catalog = new AddonCatalog(files => service.reconcileCatalog(files));
 	host.wow = wow;
 	const download = Promise.withResolvers();
 	const started = Promise.withResolvers();
@@ -601,11 +709,11 @@ test('a reconnect listing retires a download even when the socket missed its del
 	};
 	const pending = service.downloadAndInstall(fileData);
 	await started.promise;
-	const refresh = host.handlers.get(IPC_EVENTS.UPDATER_FETCH_FILES_LIST);
-	const stale = refresh();
-	await refresh();
+	const stale = catalog.refresh();
+	await catalog.refresh();
 	slow.resolve(Response.json({ files: [fileData] }));
-	assert.deepEqual(await stale, { files: [] });
+	await stale;
+	assert.deepEqual(catalog.files, []);
 	download.resolve(new Response(await fs.readFile(zip)));
 	await pending;
 	await service.downloadAndInstall(fileData);
