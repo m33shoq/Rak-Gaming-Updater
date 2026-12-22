@@ -588,13 +588,13 @@ backward restores them without rerolling the inferred location. Custom totem gly
 replace generic duplicate NPC glyphs in the renderer. Their positions and the
 reference line participate in Whole pull framing.
 
-`VashnikReplayLegend.vue` supplies the encounter legend through the renderer
-registry. It opens expanded and can be collapsed to recover map space. Visual
-examples explain reference spacing, Froth countdown colors, direction arrows,
-traveling wave fronts, source colors, and observed/timing/survival/prior-only
-totem positions. The footer explains logged-death removal and model estimates.
-Entries wrap into fewer columns in narrow panels; the legend content scrolls
-within a bounded height. The reference-line entry appears only when that replay
+Encounter legend components supply compact entries inside the existing
+`stage-legend`, alongside Player, Boss and Add. Vashnik and Coiled Altar use its
+shared spacing, small symbols and wrapping; they do not render separate panels.
+Short labels distinguish logged observations from inferred positions/overlaps.
+Native hover titles explain reference spacing, Froth timing, wave directions,
+source colors, totem lifetime and inference, or spirit movement assumptions and
+logged Resonance. The reference-line entry appears only when that replay
 contains the five-point reference.
 
 Replay version 26 invalidates old replay caches. Server and app must be released

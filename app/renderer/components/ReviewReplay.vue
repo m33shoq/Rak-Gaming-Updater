@@ -415,16 +415,16 @@ function formatTime(timestampMs: number): string {
 				</svg>
 
 				<div class="stage-legend">
-					<span><i class="player"></i> Player</span>
-					<span><i class="boss"></i> Boss</span>
-					<span><i class="add"></i> Add</span>
-					<span v-if="actorGroups.mechanics.length"><i class="mechanic"></i> Mechanic</span>
+					<span class="legend-entry"><i class="player"></i> Player</span>
+					<span class="legend-entry"><i class="boss"></i> Boss</span>
+					<span class="legend-entry"><i class="add"></i> Add</span>
+					<span v-if="actorGroups.mechanics.length" class="legend-entry"><i class="mechanic"></i> Mechanic</span>
+					<component :is="extensionLegend" v-if="extensionLegend" :replay="replay" />
 					<span class="legend-note">Observed positions are briefly interpolated. Cast bars use replay time.</span>
 					<span v-if="!replay.enrichmentComplete" class="legend-note">
-						Some encounter position data is unavailable. Reload replay to retry.
+						Some actors or positions are missing. Reload replay to retry.
 					</span>
 				</div>
-				<component :is="extensionLegend" v-if="extensionLegend" :replay="replay" />
 			</div>
 
 			<div class="replay-control-deck">
@@ -887,10 +887,19 @@ function formatTime(timestampMs: number): string {
 	text-transform: none;
 }
 
-.stage-legend span {
+.stage-legend :deep(.legend-entry) {
 	display: flex;
 	align-items: center;
 	gap: 4px;
+	white-space: nowrap;
+}
+
+.stage-legend :deep(.legend-symbol) {
+	display: block;
+	width: 12px;
+	height: 12px;
+	flex: 0 0 12px;
+	cursor: default;
 }
 
 .stage-legend i {

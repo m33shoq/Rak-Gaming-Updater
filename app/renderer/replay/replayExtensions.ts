@@ -1,5 +1,6 @@
 import type { Component } from 'vue';
 import CoiledAltarReplayOverlay from '@/renderer/replay/CoiledAltarReplayOverlay.vue';
+import CoiledAltarReplayLegend from '@/renderer/replay/CoiledAltarReplayLegend.vue';
 import { sampleCoiledAltarSpiritPosition } from '@/renderer/replay/coiledAltarMovement';
 import VashnikReplayOverlay from '@/renderer/replay/VashnikReplayOverlay.vue';
 import VashnikReplayLegend from '@/renderer/replay/VashnikReplayLegend.vue';
@@ -40,6 +41,7 @@ interface ReplayExtensionDefinition {
 const replayExtensions: Readonly<Partial<Record<number, ReplayExtensionDefinition>>> = {
 	3429: {
 		renderer: CoiledAltarReplayOverlay,
+		legend: CoiledAltarReplayLegend,
 		sampleActorPosition: sampleCoiledAltarSpiritPosition,
 	},
 	3455: {
