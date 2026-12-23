@@ -65,61 +65,9 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		setReports,
 		setSelectedReport,
 		setSelectedFight,
-	} = useReviewReportData({
-		mergeTimelineData: snapshot => mergeTimelineWindowDataSnapshot(snapshot),
-		onFightChanged: () => {
-			void requestFightEvents();
-			void requestFightCooldowns();
-		},
-	});
-	const {
-		createTimelineWindowDataSnapshot,
-		ensureFightBossCasts,
-		ensureFightCooldowns,
-		ensureFightEvents,
-		ensureFightReplay,
-		fightBossCastCacheEpoch,
-		fightCooldownCacheEpoch,
-		getFightBossCastData,
-		getFightBossCastDataFor,
-		getFightBossCastError,
-		getFightBossCastErrorFor,
-		getFightCooldownData,
-		getFightCooldownDataFor,
-		getFightCooldownError,
-		getFightCooldownErrorFor,
-		getFightCooldownEvents,
-		getFightCooldownGroups,
-		getFightEvents,
-		getFightEventsError,
-		getFightEventsErrorFor,
-		getFightEventsFor,
-		getFightReplayData,
-		getFightReplayDataFor,
-		getFightReplayError,
-		getFightReplayErrorFor,
-		invalidate: invalidateFightData,
-		isFightBossCastsLoading,
-		isFightBossCastsLoadingFor,
-		isFightCooldownsLoading,
-		isFightCooldownsLoadingFor,
-		isFightEventsLoading,
-		isFightEventsLoadingFor,
-		isFightReplayLoading,
-		isFightReplayLoadingFor,
-		mergeTimelineWindowDataSnapshot,
-		requestFightBossCasts,
-		requestFightCooldowns,
-		requestFightEvents,
-		savedFightBossCasts,
-		savedFightCooldowns,
-		savedFightEvents,
-		savedFightReplays,
-		timelineWindowDataRevision,
-		timelineWindowUpdatedFight,
-	} = useReviewFightData({
+	} = useReviewReportData();
+	const fightData = useReviewFightData({
 		selectedReportCode,
-		selectedFightID,
 		selectedFight: getSelectedFight,
 	});
 	// Custom URL reports are the only reports pinned for the current session.
@@ -181,23 +129,8 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		selectedFight: getSelectedFight,
 	});
 	useIpcOn(IPC_EVENTS.SOCKET_WCL_READY_CALLBACK, () => {
-		// A reconnect can mean the server was deployed with a new cooldown catalog,
-		// encounter-alert registry, or boss-cast enrichment. Wait until this socket's
-		// WCL credentials are restored before invalidating and refreshing; otherwise
-		// the first request can fail and leave the old visible fallback in place.
-		invalidateFightData();
+		fightData.fightDataRevision.value++;
 		refreshReportDataAfterWclReady();
-
-		const reportCode = selectedReportCode.value;
-		const fightID = selectedFightID.value;
-		if (!reportCode || !fightID) return;
-
-		void ensureFightEvents(reportCode, fightID, true, getSelectedFight.value?.encounterID);
-		void ensureFightCooldowns(reportCode, fightID, true);
-		void ensureFightBossCasts(reportCode, fightID, true, getSelectedFight.value?.encounterID);
-		if (timelineViewMode.value === 'replay' || getFightReplayDataFor(reportCode, fightID)) {
-			void ensureFightReplay(reportCode, fightID, true);
-		}
 	});
 
 	return {
@@ -209,8 +142,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		timelineExpanded,
 		timelineViewMode,
 		timelineWindowReturnToReviewsRevision,
-		timelineWindowDataRevision,
-		timelineWindowUpdatedFight,
+		...fightData,
 		hasPendingTimelineWindowActions,
 		reports,
 		reportListStatus,
@@ -226,12 +158,6 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		selectedReportDetailsError,
 		isSelectedReportDetailsLoading,
 		selectedFightID: computed({ get: () => selectedFightID.value, set: selectFight }),
-		savedFightEvents,
-		savedFightCooldowns,
-		savedFightBossCasts,
-		savedFightReplays,
-		fightCooldownCacheEpoch,
-		fightBossCastCacheEpoch,
 		bossCastVisibilityOverrides,
 		bossCastDisplayMode,
 		bossCastPreferencesLoaded,
@@ -252,50 +178,16 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		getReportDetails,
 		setReportDetails,
 		getSelectedFight,
-		getFightEvents,
-		getFightEventsFor,
-		isFightEventsLoading,
-		isFightEventsLoadingFor,
-		getFightEventsError,
-		getFightEventsErrorFor,
-		getFightCooldownData,
-		getFightCooldownDataFor,
-		getFightCooldownEvents,
-		getFightCooldownGroups,
-		isFightCooldownsLoading,
-		isFightCooldownsLoadingFor,
-		getFightCooldownError,
-		getFightCooldownErrorFor,
-		getFightBossCastData,
-		getFightBossCastDataFor,
-		isFightBossCastsLoading,
-		isFightBossCastsLoadingFor,
-		getFightBossCastError,
-		getFightBossCastErrorFor,
-		getFightReplayData,
-		getFightReplayDataFor,
-		isFightReplayLoading,
-		isFightReplayLoadingFor,
-		getFightReplayError,
-		getFightReplayErrorFor,
 		getReportTimeOffset,
 		getFightStartTimeOffset,
 		getFightStartTime,
 		getFightDuration,
 		hydrateTimelineWindowContext,
-		createTimelineWindowDataSnapshot,
 		registerTimelineWindowActionHandler,
 
 		requestReports,
 		requestReportData,
 		requestReportDataForCode,
-		requestFightEvents,
-		requestFightCooldowns,
-		requestFightBossCasts,
-		ensureFightEvents,
-		ensureFightCooldowns,
-		ensureFightBossCasts,
-		ensureFightReplay,
 		ensureBossCastPreferencesLoaded,
 		reloadBossCastPreferences,
 		setBossCastDisplayMode,

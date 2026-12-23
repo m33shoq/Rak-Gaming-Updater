@@ -28,33 +28,12 @@ const cursorPercent = ref(0);
 const isPlayerPlaying = ref(false);
 const hasRecording = computed(() => Boolean(context.value?.hasRecording));
 const timelinePlayback = createReviewTimelinePlayback(cursorPercent, isPlayerPlaying, hasRecording);
-const emptyCooldownData: reviewFightCooldownData = {
-	catalogVersion: 0,
-	cooldownGroups: [],
-	fightCooldownEvents: [],
-};
-const timelineCooldownData = computed(() => reviewsStore.getFightCooldownData || emptyCooldownData);
-const timelineFightEvents = computed(() => reviewsStore.getFightEvents);
-const timelineLoading = computed(() => (
-	reviewsStore.isFightCooldownsLoading || reviewsStore.isFightEventsLoading
-));
-const timelineError = computed(() => (
-	reviewsStore.getFightCooldownError || reviewsStore.getFightEventsError
-));
 
 function applyContext(nextContext: ReviewTimelineWindowContext) {
 	context.value = nextContext;
 	cursorPercent.value = nextContext.cursorPercent;
 	isPlayerPlaying.value = nextContext.playing === true;
 	reviewsStore.hydrateTimelineWindowContext(nextContext);
-	const selectedFight = nextContext.reportDetails.fights.find(fight => fight.id === nextContext.fightID);
-	// Requests cannot be transferred between renderer processes. Revalidate the
-	// selected pull locally; timestamped snapshots make this a cache hit when the
-	// main renderer already supplied fresh data.
-	void Promise.allSettled([
-		reviewsStore.ensureFightEvents(nextContext.reportCode, nextContext.fightID, false, selectedFight?.encounterID),
-		reviewsStore.ensureFightCooldowns(nextContext.reportCode, nextContext.fightID),
-	]);
 }
 
 function sendAction(action: ReviewTimelineWindowAction) {
@@ -80,30 +59,9 @@ function updateViewMode(viewMode: ReviewTimelineViewMode) {
 	sendAction({ type: 'view-mode', viewMode });
 }
 
-function publishTimelineData(fightID?: number) {
-	const reportCode = context.value?.reportCode;
-	if (!reportCode) return;
-	const snapshot = reviewsStore.createTimelineWindowDataSnapshot(
-		reportCode,
-		fightID ? [fightID] : undefined,
-	);
-	// Cached event objects are reactive in Pinia. Send an isolated plain snapshot.
-	ipc.send(IPC_EVENTS.TIMELINE_WINDOW_DATA_SET, JSON.parse(JSON.stringify(snapshot)));
-}
-
-function publishAllTimelineData() {
-	publishTimelineData();
-}
-
 function reattachTimeline() {
-	publishAllTimelineData();
 	ipc.send(IPC_EVENTS.TIMELINE_WINDOW_REATTACH, { reason: 'timeline-closed' });
 }
-
-watch(() => reviewsStore.timelineWindowDataRevision, () => {
-	const updatedFight = reviewsStore.timelineWindowUpdatedFight;
-	if (updatedFight?.reportCode === context.value?.reportCode) publishTimelineData(updatedFight.fightID);
-}, { flush: 'sync' });
 
 useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_UPDATED, (_event, nextContext: ReviewTimelineWindowContext) => {
 	try {
@@ -124,13 +82,11 @@ useIpcOn(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_UPDATED, (_event, playing: boolean)
 
 onMounted(() => {
 	window.addEventListener('keydown', forwardPlayerHotkey, true);
-	window.addEventListener('beforeunload', publishAllTimelineData);
 	ipc.send(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_READY);
 });
 
 onBeforeUnmount(() => {
 	window.removeEventListener('keydown', forwardPlayerHotkey, true);
-	window.removeEventListener('beforeunload', publishAllTimelineData);
 });
 </script>
 
@@ -161,15 +117,15 @@ onBeforeUnmount(() => {
 				detached
 				:expanded="true"
 				:view-mode="context.viewMode"
-				:events="timelineCooldownData.fightCooldownEvents"
-				:fight-events="timelineFightEvents"
-				:groups="timelineCooldownData.cooldownGroups"
+				:events="reviewsStore.getFightCooldownEvents"
+				:fight-events="reviewsStore.getFightEvents"
+				:groups="reviewsStore.getFightCooldownGroups"
 				:phases="context.phases"
 				:fight-start-time="context.fightStartTime"
 				:fight-duration="context.fightDuration"
 				:playback="timelinePlayback"
-				:loading="timelineLoading"
-				:error="timelineError"
+				:loading="reviewsStore.timelineLoading"
+				:error="reviewsStore.timelineError"
 				@update:view-mode="updateViewMode"
 				@seek="timestampSeconds => sendAction({ type: 'seek', timestampSeconds })"
 				@open-fight="fightID => sendAction({ type: 'open-fight', fightID })"

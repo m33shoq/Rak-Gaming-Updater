@@ -97,7 +97,7 @@ function notifyRenderersWclReady(connectionID?: string) {
 	// disconnected or reconnected with a different identity.
 	if (!connectionID || !socket.connected || socket.id !== connectionID) return;
 	isWclSocketReady = true;
-	wclRequestTransport.invalidateFightReplayCache();
+	wclRequestTransport.invalidateFightData();
 	BrowserWindow.getAllWindows().forEach(window => {
 		if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
 			window.webContents.send(IPC_EVENTS.SOCKET_WCL_READY_CALLBACK);
@@ -1343,7 +1343,8 @@ socket.on(SOCKET_EVENTS.SOCKET_CONNECTED, () => {
 			if (response.success === true) {
 				log.info('WCL refresh token sent successfully');
 				notifyRenderersWclAuthorizationStatus(true, connectionID);
-				notifyRenderersWclReady(connectionID);
+				// A rotated token can already have announced readiness on this connection.
+				if (!isWclSocketReady) notifyRenderersWclReady(connectionID);
 			} else {
 				log.warn('Error sending WCL refresh token:', 'error' in response ? response.error : 'Unknown error');
 				// Keep the saved refresh token so a transient server failure can be
@@ -1539,7 +1540,10 @@ socket.on(SOCKET_EVENTS.WCL_REFRESH_TOKEN_UPDATE, (data) => {
 	const authorized = Boolean(refreshToken);
 	notifyRenderersWclAuthorizationStatus(authorized, socket.id);
 	if (authorized) notifyRenderersWclReady(socket.id);
-	else isWclSocketReady = false;
+	else {
+		isWclSocketReady = false;
+		wclRequestTransport.invalidateFightData();
+	}
 });
 
 ipcMain.handle(IPC_EVENTS.WCL_REQUEST_REPORTS_LIST, async (_event, payload?: { endTime?: unknown }) => {
@@ -1560,40 +1564,34 @@ ipcMain.handle(IPC_EVENTS.WCL_REQUEST_REPORT_DATA, async (_event, payload?: { re
 	return wclRequestTransport.requestReportData(reportCode);
 });
 
-ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_EVENTS, async (_event, payload: unknown) => {
+ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_EVENTS, async ({ sender }, payload: unknown) => {
 	const request = normalizeWclFightRequest(payload, true);
 	if (!request) return { success: false, error: 'Invalid report code, fight ID, or encounter ID' };
 	return wclRequestTransport.requestFightEvents(
-		request.reportCode,
-		request.fightID,
-		request.encounterID,
+		request,
+		() => timelineWindowController.notifyOtherWindow(sender, { ...request, track: 'events' }),
 	);
 });
 
-ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_COOLDOWNS, async (_event, payload: unknown) => {
+ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_COOLDOWNS, async ({ sender }, payload: unknown) => {
 	const request = normalizeWclFightRequest(payload);
 	if (!request) return { success: false, error: 'Invalid report code or fight ID' };
-	return wclRequestTransport.requestFightCooldowns(request.reportCode, request.fightID);
+	return wclRequestTransport.requestFightCooldowns(
+		request,
+		() => timelineWindowController.notifyOtherWindow(sender, { ...request, track: 'cooldowns' }),
+	);
 });
 
 ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_REPLAY, async (_event, payload: unknown) => {
 	const request = normalizeWclFightRequest(payload);
 	if (!request) return { success: false, error: 'Invalid report code or fight ID' };
-	const force = Boolean(payload && typeof payload === 'object' && (payload as { force?: unknown }).force === true);
-	return wclRequestTransport.requestFightReplay(request.reportCode, request.fightID, force);
+	return wclRequestTransport.requestFightReplay(request);
 });
 
-ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_BOSS_CASTS, async (
-	_event,
-	payload?: { reportCode?: unknown; fightID?: unknown; encounterID?: unknown },
-) => {
+ipcMain.handle(IPC_EVENTS.WCL_REQUEST_FIGHT_BOSS_CASTS, async (_event, payload: unknown) => {
 	const request = normalizeWclFightRequest(payload, true);
 	if (!request) return { success: false, error: 'Invalid report code, fight ID, or encounter ID' };
-	return wclRequestTransport.requestFightBossCasts(
-		request.reportCode,
-		request.fightID,
-		request.encounterID,
-	);
+	return wclRequestTransport.requestFightBossCasts(request);
 });
 
 ipcMain.on(IPC_EVENTS.WCL_OPEN_FIGHT, async (

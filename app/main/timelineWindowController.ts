@@ -9,11 +9,11 @@ import {
 import log from 'electron-log/main';
 import { IPC_EVENTS } from '@/events';
 import store from '@/main/store';
+import type { WclTimelineTrackUpdate } from '@/wclRequests';
 import type {
 	ReviewTimelineReattachReason,
 	ReviewTimelineWindowAction,
 	ReviewTimelineWindowContext,
-	ReviewTimelineWindowDataSnapshot,
 } from '@/timelineWindow';
 
 type TimelineWindowControllerOptions = {
@@ -105,6 +105,14 @@ export default class TimelineWindowController {
 			&& !this.timelineWindow.isDestroyed()
 			&& sender === this.timelineWindow.webContents,
 		);
+	}
+
+	// A retry can finish after the detached window closes. The main window
+	// still needs the update for its compact timeline in that case.
+	notifyOtherWindow(sender: WebContents, update: WclTimelineTrackUpdate) {
+		if (this.context && (update.reportCode !== this.context.reportCode || update.fightID !== this.context.fightID)) return;
+		const peer = this.isMainRenderer(sender) ? this.timelineWindow : this.options.getMainWindow();
+		if (peer && !peer.isDestroyed()) peer.webContents.send(IPC_EVENTS.WCL_TIMELINE_TRACK_UPDATED, update);
 	}
 
 	private sendContext() {
@@ -364,12 +372,6 @@ export default class TimelineWindowController {
 
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_SET, (event, context: ReviewTimelineWindowContext) => {
 			if (!this.isMainRenderer(event.sender) || !this.context || !context?.reportCode || !context?.fightID) return;
-			// Opening transfers all cached pulls. Subsequent snapshots contain only
-			// the selected pull, so keep the other pulls until the child is listening.
-			if (!this.timelineRendererReady && this.context.reportCode === context.reportCode) {
-				const cached = this.context.dataSnapshot.fights.filter(fight => fight.fightID !== context.fightID);
-				context.dataSnapshot.fights = [...cached, ...context.dataSnapshot.fights];
-			}
 			this.context = context;
 			this.sendContext();
 		});
@@ -396,19 +398,6 @@ export default class TimelineWindowController {
 			if (this.timelineRendererReady && this.timelineWindow && !this.timelineWindow.isDestroyed()) {
 				this.timelineWindow.webContents.send(IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_UPDATED, playing);
 			}
-		});
-
-		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_DATA_SET, (event, snapshot: ReviewTimelineWindowDataSnapshot) => {
-			const mainWindow = this.options.getMainWindow();
-			if (
-				!this.isTimelineRenderer(event.sender)
-				|| !snapshot?.reportCode
-				|| snapshot.reportCode !== this.context?.reportCode
-				|| !Array.isArray(snapshot.fights)
-				|| !mainWindow
-				|| mainWindow.isDestroyed()
-			) return;
-			mainWindow.webContents.send(IPC_EVENTS.TIMELINE_WINDOW_DATA_UPDATED, snapshot);
 		});
 
 		ipcMain.on(IPC_EVENTS.TIMELINE_WINDOW_ACTION, (event, action: ReviewTimelineWindowAction) => {

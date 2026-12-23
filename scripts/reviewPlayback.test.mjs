@@ -1219,6 +1219,7 @@ test('the main window forwards a new pull and pause while Electron is opening th
 	await done;
 	const changed = sent.findLast(([key]) => key === IPC_EVENTS.TIMELINE_WINDOW_CONTEXT_SET);
 	assert.equal(changed?.[1].fightID, 4);
+	assert.equal('dataSnapshot' in changed[1], false);
 	assert.equal(changed[1].cursorPercent, 31 / 340);
 	assert.deepEqual(sent.at(-1), [IPC_EVENTS.TIMELINE_WINDOW_PLAYBACK_SET, false]);
 	assert.equal(store.timelineWindowDetached, true);
@@ -1246,7 +1247,9 @@ test('applying a detached snapshot does not start a selection or refetch the rep
 	await settle();
 	assert.equal(detached.getSelectedFight.id, 4);
 	assert.equal(detached.playback.request, null);
-	assert.equal(invoke.mock.callCount(), 0);
+	assert.deepEqual(invoke.mock.calls.map(call => call.arguments[0]).sort(), [
+		IPC_EVENTS.WCL_REQUEST_FIGHT_EVENTS, IPC_EVENTS.WCL_REQUEST_FIGHT_COOLDOWNS,
+	].sort());
 	detached.$dispose();
 });
 
@@ -1859,8 +1862,10 @@ test('Replay rejects an uncovered drag and applies two rapid steps from the shar
 
 	const { default: Replay } = await vite.ssrLoadModule('/renderer/components/ReviewReplay.vue');
 	const { reviewTimelinePlaybackKey } = await vite.ssrLoadModule('/renderer/composables/useReviewTimelinePlayback.ts');
-	store.ensureFightReplay = async () => {};
-	store.getFightReplayDataFor = () => ({ duration: 250_000, actors: [], casts: [] });
+	const invoke = ipc.invoke;
+	t.mock.method(ipc, 'invoke', async (key, ...args) => key === IPC_EVENTS.WCL_REQUEST_FIGHT_REPLAY
+		? { success: true, data: { duration: 250_000, actors: [], casts: [] } }
+		: invoke(key, ...args));
 	const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} });
 	let controls;
 	const app = renderer.createApp({
@@ -1882,6 +1887,7 @@ test('Replay rejects an uncovered drag and applies two rapid steps from the shar
 	});
 	app.mount({});
 	t.after(() => app.unmount());
+	await settle();
 	controls.previewSeek({ target: { value: '20000' } });
 	assert.equal(controls.timestamp.value, 20_000);
 	controls.seek(20_000);

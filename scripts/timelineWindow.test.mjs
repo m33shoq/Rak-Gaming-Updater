@@ -15,11 +15,15 @@ function loadMainModule(file, imports = {}) {
 	return exports;
 }
 
-test('a pull change, seek and pause while detaching arrive together with cached pulls', () => {
+test('a pull change, seek and pause while detaching arrive together without fight payloads', () => {
 	const { IPC_EVENTS: events } = loadMainModule('events.ts');
 	const handlers = new Map();
 	const sent = [];
-	const main = { webContents: {}, isDestroyed: () => false };
+	const mainSent = [];
+	const main = {
+		webContents: { send: (key, data) => mainSent.push([key, structuredClone(data)]) },
+		isDestroyed: () => false,
+	};
 	const child = {
 		isDestroyed: () => false, show() {}, focus() {},
 		webContents: { send: (key, data) => sent.push([key, structuredClone(data)]) },
@@ -32,12 +36,11 @@ test('a pull change, seek and pause while detaching arrive together with cached 
 	const controller = new Controller({ getMainWindow: () => main });
 	controller.timelineWindow = child;
 	const fromMain = (key, data) => handlers.get(key)({ sender: main.webContents }, data);
-	const context = (fightID, fights) => ({
+	const context = fightID => ({
 		reportCode: 'report', reportDetails: {}, fightID, cursorPercent: 0, playing: true,
-		dataSnapshot: { reportCode: 'report', fights },
 	});
-	fromMain(events.TIMELINE_WINDOW_OPEN, context(3, [{ fightID: 3 }, { fightID: 4 }]));
-	fromMain(events.TIMELINE_WINDOW_CONTEXT_SET, context(4, [{ fightID: 4, fightEvents: [] }]));
+	fromMain(events.TIMELINE_WINDOW_OPEN, context(3));
+	fromMain(events.TIMELINE_WINDOW_CONTEXT_SET, context(4));
 	fromMain(events.TIMELINE_WINDOW_CURSOR_SET, 0.5);
 	fromMain(events.TIMELINE_WINDOW_PLAYBACK_SET, false);
 	assert.deepEqual(sent, []);
@@ -47,7 +50,7 @@ test('a pull change, seek and pause while detaching arrive together with cached 
 	assert.equal(ready.fightID, 4);
 	assert.equal(ready.cursorPercent, 0.5);
 	assert.equal(ready.playing, false);
-	assert.deepEqual(ready.dataSnapshot.fights, [{ fightID: 3 }, { fightID: 4, fightEvents: [] }]);
+	assert.equal('dataSnapshot' in ready, false);
 	assert.equal(sent.length, 1);
 	fromMain(events.TIMELINE_WINDOW_PLAYBACK_SET, true);
 	fromMain(events.TIMELINE_WINDOW_CURSOR_SET, 0.6);
@@ -55,6 +58,14 @@ test('a pull change, seek and pause while detaching arrive together with cached 
 		[events.TIMELINE_WINDOW_PLAYBACK_UPDATED, true],
 		[events.TIMELINE_WINDOW_CURSOR_UPDATED, 0.6],
 	]);
+
+	const update = { reportCode: 'report', fightID: 4, track: 'cooldowns' };
+	controller.notifyOtherWindow(child.webContents, { ...update, fightID: 3 });
+	controller.notifyOtherWindow(main.webContents, { ...update, reportCode: 'another' });
+	controller.notifyOtherWindow(child.webContents, update);
+	controller.notifyOtherWindow(main.webContents, update);
+	assert.deepEqual(mainSent, [[events.WCL_TIMELINE_TRACK_UPDATED, update]]);
+	assert.deepEqual(sent.slice(3), mainSent);
 });
 
 test('native detached-window close collapses the attached timeline', () => {

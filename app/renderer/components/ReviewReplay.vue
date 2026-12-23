@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import ReviewReplayActor from '@/renderer/components/ReviewReplayActor.vue';
 import ReviewReplayMapBackground from '@/renderer/components/ReviewReplayMapBackground.vue';
 import { useReviewTimelinePlayback } from '@/renderer/composables/useReviewTimelinePlayback';
@@ -29,11 +29,6 @@ import {
 	type SampledReplayPosition,
 } from '@/replay';
 
-const props = defineProps<{
-	reportCode: string;
-	fightID: number;
-}>();
-
 const emit = defineEmits<{
 	seek: [seconds: number];
 	setPlaying: [playing: boolean];
@@ -41,10 +36,10 @@ const emit = defineEmits<{
 }>();
 
 const reviewsStore = useReviewsStore();
-const replay = computed(() => reviewsStore.getFightReplayDataFor(props.reportCode, props.fightID));
+const replay = computed(() => reviewsStore.selectedReplay?.data);
 const playback = useReviewTimelinePlayback();
-const loading = computed(() => reviewsStore.isFightReplayLoadingFor(props.reportCode, props.fightID));
-const error = computed(() => reviewsStore.getFightReplayErrorFor(props.reportCode, props.fightID) || '');
+const loading = computed(() => reviewsStore.selectedReplay?.loading);
+const error = computed(() => reviewsStore.selectedReplay?.error);
 const previewTimestamp = ref<number | null>(null);
 const selectedActorKey = ref<string | null>(null);
 const showNames = ref(true);
@@ -78,13 +73,7 @@ const timestamp = computed(() => (
 ));
 const { playing, hasRecording } = playback;
 
-async function loadReplay(force = false): Promise<void> {
-	await reviewsStore.ensureFightReplay(props.reportCode, props.fightID, force);
-}
-
-onMounted(() => {
-	void loadReplay();
-});
+const { loadReplay } = reviewsStore;
 
 const castsByActor = computed(() => {
 	const result = new Map<string, ReplayCast[]>();
@@ -228,12 +217,18 @@ const focusPoints = computed(() => {
 
 const viewport = useReplayViewport(allPoints, focusPoints, replayCanvas);
 
-watch(() => [props.reportCode, props.fightID] as const, () => {
-	viewport.reset();
-	selectedActorKey.value = null;
-	previewTimestamp.value = null;
-	void loadReplay();
-});
+watch(
+	[() => reviewsStore.selectedReportCode, () => reviewsStore.selectedFightID, () => reviewsStore.fightDataRevision],
+	([code, id], [previousCode, previousID]) => {
+		if (code !== previousCode || id !== previousID) {
+			viewport.reset();
+			selectedActorKey.value = null;
+			previewTimestamp.value = null;
+		}
+		void loadReplay();
+	},
+	{ immediate: true },
+);
 
 const mapViewport = computed(() => ({
 	x: viewport.view.value.x - viewport.viewWidth.value / 2,
@@ -321,13 +316,14 @@ function cancelSeekPreview(): void {
 
 <template>
 	<section class="replay">
-		<div v-if="loading" class="replay-state" role="status">Loading fight replay...</div>
-		<div v-else-if="error" class="replay-state replay-error" role="alert">
+		<div v-if="loading && !replay" class="replay-state" role="status">Loading fight replay...</div>
+		<div v-else-if="error && !replay" class="replay-state replay-error" role="alert">
 			<span>{{ error }}</span>
 			<button type="button" @click="loadReplay()">Retry</button>
 		</div>
 		<div v-else-if="replay && replay.actors.length === 0" class="replay-state">
-			No observed positions are available for this pull.
+			{{ loading ? 'Loading fight replay...' : error || 'No observed positions are available for this pull.' }}
+			<button v-if="!replay.enrichmentComplete || error" type="button" :disabled="loading" @click="loadReplay(true)">Retry</button>
 		</div>
 		<template v-else-if="replay">
 			<div class="replay-stage">
@@ -409,9 +405,10 @@ function cancelSeekPreview(): void {
 					<span v-if="actorGroups.mechanics.length" class="legend-entry"><i class="mechanic"></i> Mechanic</span>
 					<component :is="extensionLegend" v-if="extensionLegend" :replay="replay" />
 					<span class="legend-note">Observed positions are briefly interpolated. Cast bars use replay time.</span>
-					<span v-if="!replay.enrichmentComplete" class="legend-note">
-						Some actors or positions are missing. Reload replay to retry.
-					</span>
+					<span v-if="loading" class="legend-note" role="status">Refreshing replay...</span>
+					<button v-else-if="error || !replay.enrichmentComplete" class="replay-retry" type="button" :title="error" @click="loadReplay(true)">
+						{{ error ? 'Refresh failed. Retry' : 'Some actors or positions are missing. Retry' }}
+					</button>
 				</div>
 			</div>
 
@@ -529,7 +526,7 @@ function cancelSeekPreview(): void {
 							<span>{{ Math.round(viewport.zoom.value * 100) }}%</span>
 							<button type="button" aria-label="Zoom in" @click="viewport.zoomBy(1.25)">+</button>
 						</div>
-						<button type="button" class="reload" title="Reload replay" aria-label="Reload replay" @click="loadReplay(true)">
+						<button type="button" class="reload" title="Reload replay" aria-label="Reload replay" :disabled="loading" @click="loadReplay(true)">
 							&#8635;
 						</button>
 					</div>
@@ -597,6 +594,12 @@ function cancelSeekPreview(): void {
 
 .replay-error {
 	color: var(--replay-error);
+}
+
+.replay-retry {
+	color: #fcd34d;
+	text-decoration: underline;
+	text-underline-offset: 2px;
 }
 
 .replay-state button {

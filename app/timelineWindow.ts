@@ -14,7 +14,6 @@ export type ReviewTimelineWindowContext = {
 	reportCode: string;
 	fightID: number;
 	reportDetails: reportDetails;
-	dataSnapshot: ReviewTimelineWindowDataSnapshot;
 	phases: reviewPhaseMarker[];
 	fightStartTime: number;
 	fightDuration: number;
@@ -35,23 +34,6 @@ export type ReviewTimelineWindowAction =
 	| { type: 'step'; seconds: number }
 	| { type: 'player-hotkey'; input: ReviewPlayerHotkeyInput }
 	| { type: 'view-mode'; viewMode: ReviewTimelineViewMode };
-
-export type ReviewTimelineWindowFightData = {
-	fightID: number;
-	fightEvents?: fightEvent[];
-	fightEventsCachedAt?: number;
-	cooldownData?: reviewFightCooldownData;
-	cooldownDataCachedAt?: number;
-	bossCastData?: reviewFightBossCastData;
-	bossCastDataCachedAt?: number;
-};
-
-export type ReviewTimelineWindowDataSnapshot = {
-	reportCode: string;
-	cooldownDataInvalidatedAt?: number;
-	bossCastDataInvalidatedAt?: number;
-	fights: ReviewTimelineWindowFightData[];
-};
 
 export type ReviewTimelineReattachReason =
 	| 'timeline-closed'

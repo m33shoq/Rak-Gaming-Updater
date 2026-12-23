@@ -598,8 +598,8 @@ logged Resonance. The reference-line entry appears only when that replay
 contains the five-point reference.
 
 Replay version 26 invalidates old replay caches. Server and app must be released
-together. The renderer also checks the cached version before reusing a fresh entry,
-and Reload replay forces a new request.
+together. Electron checks the replay version before accepting a response.
+Reload replay forces a new request.
 
 The October 19 review preserves NPC coordinates logged at the exact death
 timestamp even when a base-stream death precedes the position event. A newly
@@ -680,8 +680,44 @@ same release. A map-only asset update does not require a protocol bump.
 
 ### 9. Review caching, compatibility, and deployment
 
-Fight event, cooldown, boss-cast, actor, and replay data are cached because completed
-pulls are immutable. Before deployment:
+See the [shared fight data diagram](app-flows.html#fight-data) for request and
+retry behavior. Both windows use the same Electron transport. Keep fight freshness
+in `app/main/wclFightCache.ts` and the response checks and cache keys in
+`app/main/wclRequestTransport.ts`. The 30-minute lifetime starts on completion.
+Electron retains at most eight complete replays. The server's separate caches
+limit WCL quota usage. Report lists and details still refresh independently in
+the main window on a 15-second lifetime.
+
+The renderer keeps visible rows, loading state and errors. A detached window
+receives report metadata and playback context, then reads its tracks from
+Electron. Keep cursor and playback updates separate from fight data. The compact
+strip counts the selected raid’s casts once each, even when comparison lists a
+single player’s spells. It follows group and spell edits in the detached window.
+
+On entering comparison, check the selected pull again. Resolve the player and
+visible range before loading up to three additional pulls at a time. A player
+chosen from an earlier pull can stay selected across a remount of the same
+pull. When switching pulls, check the new roster. Release unused rows when
+changing players or closing comparison. Keep the selected pull for the strip.
+
+Each response updates its own comparison row. Build the spell picker from
+the player’s unfiltered events so hidden spells remain available. After
+**Show all**, store only the spells the user hides. The spells already loaded
+may cover just one player or a few pulls. Honor existing custom lists as
+explicit selections until the user resets them.
+
+Keep the selected replay while its tab is hidden. Send its last complete
+`knownResultID` with the next read. Only Electron can confirm it is unchanged.
+This avoids copying a large replay and rebuilding predictions. Never reuse IDs
+after invalidation. Release the local replay when the report or pull changes.
+
+Both Electron and the server drop a replay’s cache entry **before** reloading.
+Other readers join the pending request. Show available data with Retry on a
+partial response or failure. The next read must fetch fresh data. Run
+`node --test scripts/reviewFightData.test.mjs` and the server’s
+`src/api/wcl/replay.test.ts` when changing this behavior.
+
+Before deployment, check these items.
 
 - increment the relevant data version constant when changing server-derived results;
 - verify that cache keys include the version and encounter identity where required;

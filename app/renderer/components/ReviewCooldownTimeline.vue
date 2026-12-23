@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import log from 'electron-log/renderer';
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
 
 import ReviewBossCastInterrupt from '@/renderer/components/ReviewBossCastInterrupt.vue';
 import ReviewBossCastTargets from '@/renderer/components/ReviewBossCastTargets.vue';
@@ -17,7 +17,8 @@ import {
 } from '@/renderer/composables/useReviewTimelinePlayback';
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
 import { formatReviewFightTime as formatEventTime } from '@/renderer/reviewPlayback';
-import { buildCollapsedBossCastMarkers, sortBossCastAbilitiesByFirstOccurrence } from '@/renderer/utils/bossCastAggregation';
+import { useReviewBossCasts } from '@/renderer/composables/useReviewBossCasts';
+import { buildCollapsedBossCastMarkers } from '@/renderer/utils/bossCastAggregation';
 import { useBossCastTooltipLayout } from '@/renderer/utils/bossCastTooltipLayout';
 import {
 	aggregateEncounterAlertMarkers,
@@ -77,13 +78,9 @@ provide(reviewTimelinePlaybackKey, props.playback);
 const isExpanded = ref(props.detached || props.expanded);
 const showsExpandedTimeline = computed(() => isExpanded.value && !props.compactOnly);
 const timelineViewMode = ref<ReviewTimelineViewMode>(props.viewMode);
-const comparisonSpellEvents = ref<reviewCooldownEvent[]>([]);
-const comparisonPlayerRequest = ref<{
-	token: number;
-	playerID?: number;
-	playerName: string;
-} | null>(null);
-let nextComparisonPlayerRequestToken = 1;
+const showsRaid = computed(() => showsExpandedTimeline.value && timelineViewMode.value === 'fight');
+const comparisonSpellEvents = shallowRef<reviewCooldownEvent[]>([]);
+const initialComparisonPlayer = shallowRef<Pick<TimelineLane, 'actorID' | 'name'>>();
 
 watch(() => props.detached, (detached) => {
 	if (detached) isExpanded.value = true;
@@ -306,7 +303,6 @@ const customScrollbarState = ref<CustomScrollbarState>({
 	maxScroll: 0,
 });
 const isCustomScrollbarActive = ref(false);
-const selectedGroupIDs = ref<reviewCooldownGroupID[]>([]);
 const spellFilterMode = ref<SpellFilterMode>('default');
 const enabledSpellIDs = ref<number[]>([]);
 const disabledSpellIDs = ref<number[]>([]);
@@ -317,8 +313,7 @@ const isSpellFiltersExpanded = ref(false);
 const isBossCastFiltersExpanded = ref(false);
 const bossCastSearchQuery = ref('');
 const spellSearchQuery = ref('');
-const activeSpellFilterGroupID = ref<reviewCooldownGroupID | 'all'>('all');
-let initializedGroupSignature = '';
+const selectedSpellFilterGroupID = ref<reviewCooldownGroupID | 'all'>('all');
 let detailTooltipAnimationFrame: number | null = null;
 let pendingDetailTooltipPoint: { x: number; y: number } | null = null;
 let timelineHoverAnimationFrame: number | null = null;
@@ -346,13 +341,17 @@ let pendingTimelineMove: {
 	timeline: HTMLElement;
 	clientX: number;
 } | null = null;
-let pendingLegacyExcludedSpellIDs: number[] | null = null;
 
-const enabledGroups = computed(() => {
-	const selectedIDs = new Set(selectedGroupIDs.value);
-	return props.groups.filter(group => selectedIDs.has(group.id));
+const selectedGroupIDs = computed<reviewCooldownGroupID[]>(() => {
+	const preferences = storedGroupPreferences.value;
+	const isEnabled = (id: reviewCooldownGroupID, defaultEnabled: boolean) => (
+		preferences?.knownGroupIDs.includes(id) ? preferences.enabledGroupIDs.includes(id) : defaultEnabled
+	);
+	// Deaths come from events and can arrive even if the cooldown catalog fails.
+	if (!props.groups.length) return isEnabled('deaths', true) ? ['deaths'] : [];
+	return props.groups.filter(group => isEnabled(group.id, group.defaultEnabled)).map(group => group.id);
 });
-const enabledGroupIDs = computed(() => new Set(enabledGroups.value.map(group => group.id)));
+const enabledGroupIDs = computed(() => new Set(selectedGroupIDs.value));
 const groupLabels = computed(() => new Map(props.groups.map(group => [group.id, group.label])));
 const spellOptionSourceEvents = computed(() => (
 	timelineViewMode.value === 'comparison' ? comparisonSpellEvents.value : props.events
@@ -403,22 +402,31 @@ const spellOptions = computed<TimelineSpellOption[]>(() => {
 });
 const enabledSpellIDSet = computed(() => new Set(enabledSpellIDs.value));
 const disabledSpellIDSet = computed(() => new Set(disabledSpellIDs.value));
-const excludedSpellIDs = computed(() => (
-	spellFilterMode.value === 'all'
-		? []
-		: spellOptions.value
-			.filter(option => (
-				spellFilterMode.value === 'default'
-					? !option.defaultEnabled
-					: spellFilterMode.value === 'default-custom'
-						? option.defaultEnabled
-							? disabledSpellIDSet.value.has(option.spellID)
-							: !enabledSpellIDSet.value.has(option.spellID)
-					: !enabledSpellIDSet.value.has(option.spellID)
-			))
-			.map(option => option.spellID)
-));
-const excludedSpellIDSet = computed(() => new Set(excludedSpellIDs.value));
+function isSpellEnabled({ spellID, defaultEnabled = true }: TimelineSpellOption | reviewCooldownEvent['cooldown']) {
+	switch (spellFilterMode.value) {
+		case 'all': return !disabledSpellIDSet.value.has(spellID);
+		case 'default': return defaultEnabled;
+		case 'custom': return enabledSpellIDSet.value.has(spellID);
+		case 'default-custom': return defaultEnabled
+			? !disabledSpellIDSet.value.has(spellID)
+			: enabledSpellIDSet.value.has(spellID);
+	}
+}
+const visibleSpellCount = computed(() => spellOptions.value.filter(isSpellEnabled).length);
+const spellCountByGroup = computed(() => {
+	const counts = new Map<reviewCooldownGroupID, number>();
+	for (const option of spellOptions.value) {
+		for (const id of option.groups) counts.set(id, (counts.get(id) || 0) + 1);
+	}
+	return counts;
+});
+const spellFilterGroups = computed(() => props.groups.filter(group => spellCountByGroup.value.has(group.id)));
+// Keep the choice across transient empty catalogs. If this pull has no
+// spells in that category, show All until the category is available again.
+const activeSpellFilterGroupID = computed(() => {
+	const selected = selectedSpellFilterGroupID.value;
+	return spellFilterGroups.value.some(group => group.id === selected) ? selected : 'all';
+});
 const filteredSpellOptions = computed(() => {
 	const normalizedQuery = spellSearchQuery.value.trim().toLowerCase();
 	return spellOptions.value.filter((option) => (
@@ -458,36 +466,16 @@ const filteredSpellOptionGroups = computed<TimelineSpellClassGroup[]>(() => {
 			|| left.label.localeCompare(right.label)
 		));
 });
-const visibleSpellCount = computed(() => (
-	spellOptions.value.filter(option => !excludedSpellIDSet.value.has(option.spellID)).length
-));
-const spellCountByGroup = computed(() => {
-	const counts = new Map<reviewCooldownGroupID, number>();
-	props.groups.forEach(group => counts.set(group.id, 0));
-	spellOptions.value.forEach((option) => {
-		option.groups.forEach(groupID => counts.set(groupID, (counts.get(groupID) || 0) + 1));
-	});
-	return counts;
-});
 const visiblePhases = computed(() => props.phases.filter(phase => phase.percent > 0 && phase.percent < 1));
 const selectedFight = computed(() => reviewsStore.getSelectedFight);
-const selectedBossCastData = computed(() => {
-	const reportCode = reviewsStore.selectedReportCode;
-	const fightID = reviewsStore.selectedFightID;
-	return reportCode && fightID
-		? reviewsStore.getFightBossCastDataFor(reportCode, fightID)
-		: null;
-});
-const bossCastAbilities = computed(() => {
-	const data = selectedBossCastData.value;
-	return data
-		? sortBossCastAbilitiesByFirstOccurrence(data.abilities, data.bossCastEvents)
-		: [];
-});
-const bossCastDetailsIncomplete = computed(() => (
-	selectedBossCastData.value?.interruptsComplete === false
-	|| selectedBossCastData.value?.targetDetailsComplete === false
-));
+const {
+	bossCastData,
+	bossCastAbilities,
+	bossCastDetailsIncomplete,
+	bossCastError,
+	isBossCastsLoading,
+	retryBossCasts,
+} = useReviewBossCasts(() => showsRaid.value ? selectedFight.value : null);
 const visibleBossCastAbilityCount = computed(() => {
 	const fight = selectedFight.value;
 	if (!fight) return 0;
@@ -505,7 +493,7 @@ const filteredBossCastAbilities = computed(() => {
 	));
 });
 const bossCastLanes = computed<BossCastLane[]>(() => {
-	const data = selectedBossCastData.value;
+	const data = bossCastData.value;
 	const fight = selectedFight.value;
 	if (!data || !fight || props.fightDuration <= 0 || !reviewsStore.bossCastPreferencesLoaded) return [];
 
@@ -550,18 +538,6 @@ const fullBossCastLanes = computed(() => bossCastLanes.value.map(lane => ({
 	...lane,
 	markerGroups: buildCollapsedBossCastMarkers([lane]),
 })));
-const isBossCastsLoading = computed(() => {
-	const reportCode = reviewsStore.selectedReportCode;
-	const fightID = reviewsStore.selectedFightID;
-	return Boolean(reportCode && fightID && reviewsStore.isFightBossCastsLoadingFor(reportCode, fightID));
-});
-const bossCastError = computed(() => {
-	const reportCode = reviewsStore.selectedReportCode;
-	const fightID = reviewsStore.selectedFightID;
-	return reportCode && fightID
-		? reviewsStore.getFightBossCastErrorFor(reportCode, fightID)
-		: null;
-});
 const ROLE_SORT_ORDER: Record<PlayerRole, number> = {
 	tank: 0,
 	healer: 1,
@@ -618,56 +594,34 @@ function parseStoredSpellPreferences(value: unknown): StoredSpellFilterPreferenc
 	};
 }
 
-function initializeGroupSelection() {
-	if (props.groups.length === 0) {
-		// Fight changes briefly expose an empty cooldown payload while the next
-		// request is loading. Preserve the current selection until real group
-		// metadata arrives so a same-catalog fight does not appear to reset it.
-		return;
-	}
-
-	if (!groupPreferencesLoaded.value) {
-		selectedGroupIDs.value = props.groups
-			.filter(group => group.defaultEnabled)
-			.map(group => group.id);
-		return;
-	}
-
-	const groupSignature = props.groups
-		.map(group => `${group.id}:${group.defaultEnabled ? 1 : 0}`)
-		.join('|');
-	if (groupSignature === initializedGroupSignature) return;
-
-	const preferences = storedGroupPreferences.value;
-	const knownIDs = new Set(preferences?.knownGroupIDs || []);
-	const enabledIDs = new Set(preferences?.enabledGroupIDs || []);
-	selectedGroupIDs.value = props.groups
-		.filter(group => (
-			preferences && knownIDs.has(group.id)
-				? enabledIDs.has(group.id)
-				: group.defaultEnabled
-		))
-		.map(group => group.id);
-	initializedGroupSignature = groupSignature;
+function applySpellPreferences(preferences: StoredSpellFilterPreferences) {
+	spellFilterMode.value = preferences.mode;
+	enabledSpellIDs.value = preferences.enabledSpellIDs;
+	disabledSpellIDs.value = preferences.disabledSpellIDs;
 }
 
-function persistGroupSelection() {
+// Only the detached view can edit filters while the main window shows
+// the compact strip. Follow its saved changes without writing them back.
+watch(() => props.compactOnly, (compactOnly, _, onCleanup) => {
+	if (!compactOnly) return;
+	onCleanup(store.onSync(GROUP_FILTER_STORE_KEY, value => {
+		storedGroupPreferences.value = parseStoredGroupPreferences(value);
+	}));
+	onCleanup(store.onSync(SPELL_FILTER_STORE_KEY, value => {
+		const preferences = parseStoredSpellPreferences(value);
+		if (preferences) applySpellPreferences(preferences);
+	}));
+}, { immediate: true });
+
+function setEnabledGroupIDs(groupIDs: reviewCooldownGroupID[]) {
 	const preferences: StoredCooldownGroupPreferences = {
 		knownGroupIDs: props.groups.map(group => group.id),
-		enabledGroupIDs: [...selectedGroupIDs.value],
+		enabledGroupIDs: groupIDs,
 	};
 	storedGroupPreferences.value = preferences;
 	store.set(GROUP_FILTER_STORE_KEY, preferences).catch((error: unknown) => {
 		log.error('Failed to persist review cooldown group filters', error);
 	});
-}
-
-function setEnabledGroupIDs(groupIDs: readonly reviewCooldownGroupID[]) {
-	const requestedIDs = new Set(groupIDs);
-	selectedGroupIDs.value = props.groups
-		.filter(group => requestedIDs.has(group.id))
-		.map(group => group.id);
-	persistGroupSelection();
 }
 
 function toggleGroup(groupID: reviewCooldownGroupID) {
@@ -709,48 +663,20 @@ function persistSpellPreferences() {
 }
 
 function toggleSpell(spellID: number) {
-	let nextEnabledSpellIDs: Set<number>;
-	let nextDisabledSpellIDs = new Set(disabledSpellIDs.value);
-	if (spellFilterMode.value === 'all') {
-		nextEnabledSpellIDs = new Set(spellOptions.value.map(option => option.spellID));
-		nextEnabledSpellIDs.delete(spellID);
-		nextDisabledSpellIDs.clear();
-		spellFilterMode.value = 'custom';
-	} else if (spellFilterMode.value === 'default' || spellFilterMode.value === 'default-custom') {
-		const option = spellOptions.value.find(candidate => candidate.spellID === spellID);
-		if (!option) return;
-		nextEnabledSpellIDs = new Set(enabledSpellIDs.value);
-		if (option.defaultEnabled) {
-			if (nextDisabledSpellIDs.has(spellID)) {
-				nextDisabledSpellIDs.delete(spellID);
-			} else {
-				nextDisabledSpellIDs.add(spellID);
-			}
-		} else {
-			if (nextEnabledSpellIDs.has(spellID)) {
-				nextEnabledSpellIDs.delete(spellID);
-			} else {
-				nextEnabledSpellIDs.add(spellID);
-			}
-		}
-		spellFilterMode.value = 'default-custom';
-	} else {
-		nextEnabledSpellIDs = new Set(enabledSpellIDs.value);
-		if (nextEnabledSpellIDs.has(spellID)) {
-			nextEnabledSpellIDs.delete(spellID);
-		} else {
-			nextEnabledSpellIDs.add(spellID);
-		}
+	const option = spellOptions.value.find(candidate => candidate.spellID === spellID);
+	if (!option) return;
+	// The picker can be incomplete while pulls load. Show all tracks exclusions.
+	// Previously saved custom lists remain explicit opt-ins.
+	const mode = spellFilterMode.value;
+	const enabledByDefault = mode === 'all' || (mode !== 'custom' && option.defaultEnabled);
+	const overrides = enabledByDefault ? disabledSpellIDs : enabledSpellIDs;
+	const ids = new Set(overrides.value);
+	if (ids.has(spellID)) ids.delete(spellID);
+	else ids.add(spellID);
+	overrides.value = [...ids].sort((left, right) => left - right);
+	if (mode === 'default' || mode === 'default-custom') {
+		spellFilterMode.value = enabledSpellIDs.value.length || disabledSpellIDs.value.length ? 'default-custom' : 'default';
 	}
-	if (
-		spellFilterMode.value === 'default-custom'
-		&& nextEnabledSpellIDs.size === 0
-		&& nextDisabledSpellIDs.size === 0
-	) {
-		spellFilterMode.value = 'default';
-	}
-	enabledSpellIDs.value = [...nextEnabledSpellIDs].sort((left, right) => left - right);
-	disabledSpellIDs.value = [...nextDisabledSpellIDs].sort((left, right) => left - right);
 	persistSpellPreferences();
 }
 
@@ -794,33 +720,14 @@ function restoreDefaultBossCasts() {
 	void reviewsStore.resetBossCastAbilityPreferences(fight.encounterID, fight.difficulty);
 }
 
-function retrySelectedBossCasts() {
+function retrySelectedPull() {
 	const reportCode = reviewsStore.selectedReportCode;
-	const fightID = reviewsStore.selectedFightID;
-	if (!reportCode || !fightID) return;
-	void reviewsStore.ensureFightBossCasts(reportCode, fightID, true, selectedFight.value?.encounterID);
+	const fight = selectedFight.value;
+	if (reportCode && fight) reviewsStore.retryPull(reportCode, fight.id, fight.encounterID);
 }
 
 function setBossCastDisplayMode(mode: 'full' | 'collapsed') {
 	void reviewsStore.setBossCastDisplayMode(mode);
-}
-
-function finishLegacySpellPreferenceMigration() {
-	if (pendingLegacyExcludedSpellIDs == null) return;
-	if (props.loading && spellOptions.value.length === 0) return;
-
-	const legacyExcludedSpellIDSet = new Set(pendingLegacyExcludedSpellIDs);
-	spellFilterMode.value = legacyExcludedSpellIDSet.size === 0 ? 'default' : 'custom';
-	enabledSpellIDs.value = spellFilterMode.value === 'default'
-		? []
-		: spellOptions.value
-			.filter(option => !legacyExcludedSpellIDSet.has(option.spellID))
-			.map(option => option.spellID)
-			.sort((left, right) => left - right);
-	disabledSpellIDs.value = [];
-	pendingLegacyExcludedSpellIDs = null;
-	spellPreferencesLoaded.value = true;
-	persistSpellPreferences();
 }
 
 function getGroupIndicatorColor(groupID: reviewCooldownGroupID) {
@@ -1171,7 +1078,6 @@ onMounted(async () => {
 		storedGroupPreferences.value = null;
 	} finally {
 		groupPreferencesLoaded.value = true;
-		initializeGroupSelection();
 	}
 });
 
@@ -1181,22 +1087,18 @@ onMounted(async () => {
 			await store.get(SPELL_FILTER_STORE_KEY),
 		);
 		if (storedPreferences) {
-			spellFilterMode.value = storedPreferences.mode;
-			enabledSpellIDs.value = storedPreferences.enabledSpellIDs;
-			disabledSpellIDs.value = storedPreferences.disabledSpellIDs;
-			spellPreferencesLoaded.value = true;
+			applySpellPreferences(storedPreferences);
 			return;
 		}
 
-		pendingLegacyExcludedSpellIDs = parseStoredSpellIDs(
-			await store.get(LEGACY_SPELL_FILTER_STORE_KEY),
-		);
-		finishLegacySpellPreferenceMigration();
+		// Preserve legacy exclusions directly. The visible pull or comparison
+		// may be empty or contain only a fraction of the player's spells.
+		disabledSpellIDs.value = parseStoredSpellIDs(await store.get(LEGACY_SPELL_FILTER_STORE_KEY));
+		if (disabledSpellIDs.value.length) spellFilterMode.value = 'default-custom';
+		persistSpellPreferences();
 	} catch (error) {
 		log.error('Failed to load review cooldown spell filters', error);
-		spellFilterMode.value = 'default';
-		enabledSpellIDs.value = [];
-		disabledSpellIDs.value = [];
+	} finally {
 		spellPreferencesLoaded.value = true;
 	}
 });
@@ -1218,32 +1120,6 @@ onMounted(async () => {
 	}
 });
 
-watch(() => props.groups, initializeGroupSelection, { deep: true, immediate: true });
-watch([spellOptions, () => props.loading], finishLegacySpellPreferenceMigration);
-watch(
-	[
-		isExpanded,
-		timelineViewMode,
-		() => reviewsStore.selectedReportCode,
-		() => reviewsStore.selectedFightID,
-		() => selectedFight.value?.encounterID,
-		() => reviewsStore.fightBossCastCacheEpoch,
-	],
-	([expanded, viewMode, reportCode, fightID, encounterID]) => {
-		if (!expanded || viewMode !== 'fight' || !reportCode || !fightID || !encounterID) return;
-		void reviewsStore.ensureBossCastPreferencesLoaded();
-		void reviewsStore.ensureFightBossCasts(reportCode, fightID, false, encounterID || undefined);
-	},
-	{ immediate: true },
-);
-watch(() => props.groups.map(group => group.id), (groupIDs) => {
-	if (
-		activeSpellFilterGroupID.value !== 'all'
-		&& !groupIDs.includes(activeSpellFilterGroupID.value)
-	) {
-		activeSpellFilterGroupID.value = 'all';
-	}
-});
 watch(expandedTimelineScroller, (scroller) => {
 	expandedScrollerResizeObserver?.disconnect();
 	expandedScrollerResizeObserver = null;
@@ -1749,10 +1625,19 @@ const encounterAlertOccurrenceCount = computed(() => encounterAlertMarkers.value
 	0,
 ));
 
-const lanes = computed<TimelineLane[]>(() => {
+// The compact strip always counts the raid, even if the comparison picker
+// lists only one player's spells. Count externals once before splitting lanes.
+const visibleCooldownEvents = computed(() => {
 	if (props.fightDuration <= 0) return [];
+	return props.events.filter(event => {
+		const time = event.timestamp - props.fightStartTime;
+		return time >= 0 && time <= props.fightDuration && isSpellEnabled(event.cooldown)
+			&& (!props.groups.length || getReviewCooldownGroups(event).some(id => enabledGroupIDs.value.has(id)));
+	});
+});
+const visibleCooldownCount = computed(() => visibleCooldownEvents.value.length);
 
-	const shouldFilterGroups = props.groups.length > 0;
+const lanes = computed<TimelineLane[]>(() => {
 	const eventsBySource = new Map<string, {
 		actorID?: number;
 		name: string;
@@ -1763,17 +1648,8 @@ const lanes = computed<TimelineLane[]>(() => {
 		deathPeriods: DeathPeriod[];
 	}>();
 
-	props.events.forEach((event, index) => {
-		if (
-			shouldFilterGroups
-			&& !getReviewCooldownGroups(event).some(groupID => enabledGroupIDs.value.has(groupID))
-		) {
-			return;
-		}
-		if (excludedSpellIDSet.value.has(event.cooldown.spellID)) return;
-
+	visibleCooldownEvents.value.forEach((event, index) => {
 		const relativeTime = event.timestamp - props.fightStartTime;
-		if (relativeTime < 0 || relativeTime > props.fightDuration) return;
 
 		getReviewCooldownDisplayActors(event).forEach((actor, actorIndex) => {
 			const actorKey = getActorKey(actor);
@@ -1907,30 +1783,17 @@ const timelineRows = computed<TimelineRow[]>(() => {
 	return rows;
 });
 
-watch([timelineRows, bossCastLanes, () => reviewsStore.bossCastDisplayMode], () => {
+watch([() => showsRaid.value && timelineRows.value, bossCastLanes, () => reviewsStore.bossCastDisplayMode], () => {
 	void nextTick(scheduleCustomScrollbarUpdate);
 }, { flush: 'post' });
 watch(
-	[
-		bossCastLanes,
-		() => reviewsStore.bossCastDisplayMode,
-		isExpanded,
-		timelineViewMode,
-	],
+	[bossCastLanes, () => reviewsStore.bossCastDisplayMode, showsRaid],
 	() => {
-		if (
-			!isExpanded.value
-			|| timelineViewMode.value !== 'fight'
-			|| reviewsStore.bossCastDisplayMode !== 'full'
-		) return;
+		if (!showsRaid.value || reviewsStore.bossCastDisplayMode !== 'full') return;
 		void nextTick(refreshWowheadTooltips);
 	},
 	{ flush: 'post', immediate: true },
 );
-
-const visibleCooldownCount = computed(() => (
-	new Set(lanes.value.flatMap(lane => lane.cooldowns.map(cooldown => cooldown.event))).size
-));
 
 const detailTooltipPosition = computed(() => {
 	const tooltip = detailTooltip.value;
@@ -1950,20 +1813,10 @@ const timelineTooltipPosition = computed(() => {
 });
 
 function openPlayerComparison(lane: TimelineLane) {
-	comparisonPlayerRequest.value = {
-		token: nextComparisonPlayerRequestToken++,
-		playerID: lane.actorID,
-		playerName: lane.name,
-	};
+	initialComparisonPlayer.value = { actorID: lane.actorID, name: lane.name };
 	timelineViewMode.value = 'comparison';
 	timelineHover.value.visible = false;
 	hideDetailTooltip();
-}
-
-function onComparisonPlayerRequestApplied(token: number) {
-	if (comparisonPlayerRequest.value?.token === token) {
-		comparisonPlayerRequest.value = null;
-	}
 }
 
 function onCompactTimelineHeaderClick() {
@@ -2034,7 +1887,10 @@ function onCompactTimelineHeaderClick() {
 						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-3.5" aria-hidden="true"><path d="M4.75 3A1.75 1.75 0 0 0 3 4.75v7.5C3 13.216 3.784 14 4.75 14H7v-1.5H4.75a.25.25 0 0 1-.25-.25v-7.5a.25.25 0 0 1 .25-.25h7.5a.25.25 0 0 1 .25.25V7H14V4.75A1.75 1.75 0 0 0 12.25 3h-7.5Z"/><path d="M9.75 7A1.75 1.75 0 0 0 8 8.75v6.5c0 .966.784 1.75 1.75 1.75h5.5A1.75 1.75 0 0 0 17 15.25v-6.5A1.75 1.75 0 0 0 15.25 7h-5.5Zm-.25 1.75a.25.25 0 0 1 .25-.25h5.5a.25.25 0 0 1 .25.25v6.5a.25.25 0 0 1-.25.25h-5.5a.25.25 0 0 1-.25-.25v-6.5Z"/></svg>
 						Detach
 					</button>
-					<template v-if="timelineViewMode === 'fight'"><span v-if="loading" class="shrink-0 text-xs text-neutral-500">Loading timeline...</span><span v-else-if="error" class="shrink-0 text-xs text-red-500">Timeline data incomplete</span></template>
+					<template v-if="timelineViewMode === 'fight'">
+						<span v-if="loading" class="shrink-0 text-xs text-neutral-500">Loading timeline...</span>
+						<button v-else-if="error" type="button" class="shrink-0 text-xs text-red-500 hover:underline" :title="error" @click="retrySelectedPull">Retry timeline</button>
+					</template>
 				</div>
 				<div v-if="timelineViewMode === 'fight'" class="flex min-w-0 items-center gap-1.5 text-[10px]">
 					<span class="rounded border border-neutral-500/25 bg-light4/70 px-1.5 py-0.5 tabular-nums text-neutral-600 dark:bg-dark4/70 dark:text-neutral-300">
@@ -2059,10 +1915,20 @@ function onCompactTimelineHeaderClick() {
 					>
 						<span v-if="isBossCastsLoading">Boss casts...</span>
 						<span v-else>Boss {{ visibleBossCastAbilityCount }}/{{ bossCastAbilities.length }}</span>
-						<span v-if="bossCastDetailsIncomplete" class="font-bold text-amber-500" title="Boss cast details are incomplete" aria-label="Boss cast details are incomplete">!</span>
+						<span v-if="bossCastError || bossCastDetailsIncomplete" class="font-bold text-amber-500" :title="bossCastError || 'Boss cast details are incomplete'" aria-label="Boss cast details are incomplete">!</span>
 						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-3 transition-transform" :class="{ 'rotate-180': isBossCastFiltersExpanded }">
 							<path fill-rule="evenodd" d="M5.22 7.47a.75.75 0 0 1 1.06 0L10 11.19l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.53a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" />
 						</svg>
+					</button>
+					<button
+						v-if="bossCastDetailsIncomplete || bossCastError"
+						type="button"
+						:disabled="isBossCastsLoading"
+						class="h-6 shrink-0 rounded-sm border border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-700 hover:border-amber-500/70 hover:bg-amber-500/15 focus:outline-none focus:ring-1 focus:ring-amber-500 dark:text-amber-300"
+						:title="bossCastError || 'Boss casts loaded, but a supplemental WCL request failed'"
+						@click="retryBossCasts"
+					>
+						Retry boss casts
 					</button>
 					<button
 						type="button"
@@ -2089,7 +1955,7 @@ function onCompactTimelineHeaderClick() {
 						Cooldown groups
 					</span>
 					<span class="rounded bg-neutral-500/10 px-1 py-0.5 text-[9px] tabular-nums text-neutral-500 dark:text-neutral-400">
-						{{ enabledGroups.length }}/{{ groups.length }}
+						{{ selectedGroupIDs.length }}/{{ groups.length }}
 					</span>
 				</div>
 				<button
@@ -2162,15 +2028,6 @@ function onCompactTimelineHeaderClick() {
 					>
 						Defaults
 					</button>
-					<button
-						v-if="bossCastDetailsIncomplete"
-						type="button"
-						class="h-7 shrink-0 border border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-700 hover:border-amber-500/70 hover:bg-amber-500/15 focus:outline-none focus:ring-1 focus:ring-amber-500 dark:text-amber-300"
-						title="Boss casts loaded, but a supplemental WCL request failed"
-						@click="retrySelectedBossCasts"
-					>
-						Details incomplete · Retry
-					</button>
 				</div>
 			</div>
 
@@ -2204,7 +2061,7 @@ function onCompactTimelineHeaderClick() {
 					<button
 						type="button"
 						class="h-7 shrink-0 rounded border border-neutral-500/25 bg-light4/50 px-2 text-[10px] text-neutral-500 shadow-sm hover:bg-neutral-500/15 hover:text-inherit focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-50 dark:bg-dark4/50 dark:text-neutral-400"
-						:disabled="spellFilterMode === 'all'"
+						:disabled="spellFilterMode === 'all' && !disabledSpellIDs.length"
 						@click="showAllSpells"
 					>
 						Show all
@@ -2218,19 +2075,19 @@ function onCompactTimelineHeaderClick() {
 						:class="activeSpellFilterGroupID === 'all'
 							? 'border-sky-500/60 bg-sky-500/10 text-inherit'
 							: 'border-neutral-500/25 bg-light4/35 text-neutral-500 dark:bg-dark4/35 dark:text-neutral-400'"
-						@click="activeSpellFilterGroupID = 'all'"
+						@click="selectedSpellFilterGroupID = 'all'"
 					>
 						All {{ spellOptions.length }}
 					</button>
 					<button
-						v-for="group in groups.filter(group => (spellCountByGroup.get(group.id) || 0) > 0)"
+						v-for="group in spellFilterGroups"
 						:key="`spell-group:${group.id}`"
 						type="button"
 						class="flex h-5 shrink-0 items-center gap-1 rounded border px-2 shadow-sm focus:outline-none focus:ring-1 focus:ring-sky-500"
 						:class="activeSpellFilterGroupID === group.id
 							? 'border-sky-500/60 bg-sky-500/10 text-inherit'
 							: 'border-neutral-500/25 bg-light4/35 text-neutral-500 dark:bg-dark4/35 dark:text-neutral-400'"
-						@click="activeSpellFilterGroupID = group.id"
+						@click="selectedSpellFilterGroupID = group.id"
 					>
 						<span class="size-1.5 rounded-full" :class="getGroupIndicatorColor(group.id)"></span>
 						{{ group.label }} {{ spellCountByGroup.get(group.id) || 0 }}
@@ -2256,10 +2113,10 @@ function onCompactTimelineHeaderClick() {
 							:key="option.spellID"
 							type="button"
 							class="flex min-w-0 items-center gap-2 rounded-sm border px-1.5 py-1 text-left shadow-sm transition-colors focus:outline-none focus:ring-1 focus:ring-sky-500"
-							:class="excludedSpellIDSet.has(option.spellID)
+							:class="!isSpellEnabled(option)
 								? 'border-neutral-500/20 bg-transparent opacity-55 grayscale hover:opacity-80'
 								: 'border-neutral-500/35 bg-light4/70 hover:border-sky-500/60 dark:bg-dark4/70'"
-							:aria-pressed="!excludedSpellIDSet.has(option.spellID)"
+							:aria-pressed="isSpellEnabled(option)"
 							@click="toggleSpell(option.spellID)"
 						>
 						<img
@@ -2284,12 +2141,12 @@ function onCompactTimelineHeaderClick() {
 						</span>
 						<span
 							class="flex size-3.5 shrink-0 items-center justify-center rounded-sm border"
-							:class="excludedSpellIDSet.has(option.spellID)
+							:class="!isSpellEnabled(option)
 								? 'border-neutral-500/50'
 								: 'border-sky-500 bg-sky-500 text-white'"
 						>
 							<svg
-								v-if="!excludedSpellIDSet.has(option.spellID)"
+								v-if="isSpellEnabled(option)"
 								xmlns="http://www.w3.org/2000/svg"
 								viewBox="0 0 20 20"
 								fill="currentColor"
@@ -2367,7 +2224,6 @@ function onCompactTimelineHeaderClick() {
 				</div>
 				<div v-else class="flex items-center justify-center gap-2 py-3 text-center text-[11px] text-neutral-500">
 					<span>{{ bossCastError || (isBossCastsLoading ? 'Loading boss casts...' : 'No boss casts match this filter.') }}</span>
-					<button v-if="bossCastError" type="button" class="border border-red-500/35 px-2 py-0.5 text-red-500 hover:bg-red-500/10" @click="retrySelectedBossCasts">Retry</button>
 				</div>
 			</div>
 
@@ -2727,23 +2583,18 @@ function onCompactTimelineHeaderClick() {
 			</template>
 			<ReviewCooldownComparison
 				v-else-if="timelineViewMode === 'comparison'"
-				:groups="groups"
 				:enabled-group-ids="selectedGroupIDs"
-				:excluded-spell-ids="excludedSpellIDs"
+				:is-spell-enabled="isSpellEnabled"
 				:container-resizing="isExpandedTimelineResizing"
-				:requested-player-id="comparisonPlayerRequest?.playerID"
-				:requested-player-name="comparisonPlayerRequest?.playerName"
-				:player-request-token="comparisonPlayerRequest?.token"
+				:initial-player="initialComparisonPlayer"
+				@vue:mounted="initialComparisonPlayer = undefined"
 				@spell-events-change="comparisonSpellEvents = $event"
-				@player-request-applied="onComparisonPlayerRequestApplied"
 				@seek-pull="(fightID, timestampSeconds) => emit('seekPull', fightID, timestampSeconds)"
 				@open-pull="fightID => emit('openFight', fightID)"
 				@open-death="(fightID, deathID) => emit('openPullDeath', fightID, deathID)"
 			/>
 			<ReviewReplay
-				v-else-if="timelineViewMode === 'replay' && reviewsStore.selectedReportCode && reviewsStore.selectedFightID"
-				:report-code="reviewsStore.selectedReportCode"
-				:fight-i-d="reviewsStore.selectedFightID"
+				v-else-if="timelineViewMode === 'replay' && selectedFight"
 				@seek="emit('seek', $event)"
 				@set-playing="emit('setPlaying', $event)"
 				@step="emit('step', $event)"

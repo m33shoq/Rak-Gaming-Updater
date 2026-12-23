@@ -3,7 +3,7 @@ import { computed, ref, shallowRef } from 'vue';
 
 import { IPC_EVENTS } from '@/events';
 import { buildSelectableReviewReports, pinReviewReportCode } from '@/reviewReports';
-import type { ReviewTimelineWindowContext, ReviewTimelineWindowDataSnapshot } from '@/timelineWindow';
+import type { ReviewTimelineWindowContext } from '@/timelineWindow';
 import type { WclRequestResult } from '@/wclRequests';
 
 const REPORT_LIST_CACHE_TTL_MS = 15 * 1000;
@@ -11,12 +11,7 @@ const REPORT_DETAILS_CACHE_TTL_MS = 15 * 1000;
 
 type LoadStatus = 'idle' | 'loading' | 'refreshing' | 'ready' | 'error';
 
-type ReviewReportDataOptions = {
-	mergeTimelineData: (snapshot: ReviewTimelineWindowDataSnapshot) => void;
-	onFightChanged: () => void;
-};
-
-export function useReviewReportData(options: ReviewReportDataOptions) {
+export function useReviewReportData() {
 	const reports = shallowRef<Array<reportSummary>>([]);
 	const reportListStatus = ref<LoadStatus>('idle');
 	const reportListError = ref<string | null>(null);
@@ -114,18 +109,14 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 	function setSelectedFight(fightID: number | null): void {
 		if (selectedFightID.value === fightID) return;
 		selectedFightID.value = fightID;
-		if (fightID) options.onFightChanged();
 	}
 
-	// The detached window receives a snapshot. Only the main window makes selections.
+	// Only the main window requests and caches report details. The child
+	// follows its sorted fight list, including after reconnects.
 	function hydrateTimelineWindowContext(context: ReviewTimelineWindowContext): void {
-		reportSelectionGeneration++;
 		selectedReportCode.value = context.reportCode;
-		reportDetails.value = cacheReportDetails(context.reportCode, context.reportDetails);
+		reportDetails.value = context.reportDetails;
 		selectedFightID.value = context.fightID;
-		if (context.dataSnapshot?.reportCode === context.reportCode) {
-			options.mergeTimelineData(context.dataSnapshot);
-		}
 	}
 
 	async function requestReports(endTime?: number, force = false): Promise<boolean> {
@@ -293,7 +284,7 @@ export function useReviewReportData(options: ReviewReportDataOptions) {
 
 	function refreshAfterWclReady(): void {
 		if (reportListRequested) void refreshReportListAfterWclReady();
-		if (selectedReportCode.value) void refreshSelectedReportAfterWclReady();
+		if (selectedReportDetailsStatus.value !== 'idle') void refreshSelectedReportAfterWclReady();
 	}
 
 	return {

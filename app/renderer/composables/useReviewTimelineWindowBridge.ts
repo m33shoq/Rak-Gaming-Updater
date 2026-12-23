@@ -11,7 +11,7 @@ import type {
 	ReviewTimelineWindowContext,
 } from '@/timelineWindow';
 
-function buildContext(reviewsStore: ReturnType<typeof useReviewsStore>, includeAllCachedPulls = false): ReviewTimelineWindowContext | null {
+function buildContext(reviewsStore: ReturnType<typeof useReviewsStore>): ReviewTimelineWindowContext | null {
 	const session = reviewsStore.playback;
 	const reportCode = reviewsStore.selectedReportCode;
 	const fightID = reviewsStore.selectedFightID;
@@ -24,10 +24,6 @@ function buildContext(reviewsStore: ReturnType<typeof useReviewsStore>, includeA
 		reportCode,
 		fightID,
 		reportDetails,
-		dataSnapshot: reviewsStore.createTimelineWindowDataSnapshot(
-			reportCode,
-			includeAllCachedPulls ? undefined : [fightID],
-		),
 		phases: reviewsStore.phaseTransitions,
 		fightStartTime: reviewsStore.getFightStartTimeOffset,
 		fightDuration: reviewsStore.getFightDuration,
@@ -63,11 +59,6 @@ export function useReviewTimelinePublisher(reviewsStore: ReturnType<typeof useRe
 			() => reviewsStore.selectedReportCode,
 			() => reviewsStore.selectedFightID,
 			() => reviewsStore.getReportDetails,
-			() => reviewsStore.getFightEvents,
-			() => reviewsStore.getFightCooldownData,
-			() => reviewsStore.getFightBossCastData,
-			() => reviewsStore.isFightCooldownsLoading,
-			() => reviewsStore.getFightCooldownError,
 			() => reviewsStore.phaseTransitions,
 			() => Boolean(session.videoID),
 			() => reviewsStore.timelineViewMode,
@@ -136,7 +127,7 @@ export function useReviewTimelineWindowBridge(options: ReviewTimelineWindowBridg
 	}
 
 	async function detachTimeline(): Promise<void> {
-		const context = buildContext(reviewsStore, true);
+		const context = buildContext(reviewsStore);
 		if (!context) return;
 		// OPEN and updates share the same IPC sender. Start forwarding now so
 		// a seek or pause during window creation follows the initial snapshot.

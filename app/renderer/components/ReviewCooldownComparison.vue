@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import log from 'electron-log/renderer';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 
 import ReviewBossCastInterrupt from '@/renderer/components/ReviewBossCastInterrupt.vue';
 import ReviewBossCastTargets from '@/renderer/components/ReviewBossCastTargets.vue';
@@ -12,7 +12,8 @@ import type { ReviewTimelineCursorMapping } from '@/renderer/composables/useRevi
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
 import { getReviewBossCastAction, getReviewBossCastActionMetadata } from '@/reviewBossCastActions';
 import { buildPullNumberByFightID } from '@/reviewFights';
-import { buildCollapsedBossCastMarkers, sortBossCastAbilitiesByFirstOccurrence } from '@/renderer/utils/bossCastAggregation';
+import { useReviewBossCasts } from '@/renderer/composables/useReviewBossCasts';
+import { buildCollapsedBossCastMarkers } from '@/renderer/utils/bossCastAggregation';
 import { useBossCastTooltipLayout } from '@/renderer/utils/bossCastTooltipLayout';
 import {
 	aggregateEncounterAlertMarkers,
@@ -26,18 +27,14 @@ import {
 import { refreshWowheadTooltips } from '@/renderer/utils/wowheadTooltips';
 
 const props = defineProps<{
-	groups: reviewCooldownGroup[];
 	enabledGroupIds: reviewCooldownGroupID[];
-	excludedSpellIds: number[];
+	isSpellEnabled: (cooldown: reviewCooldownEvent['cooldown']) => boolean;
 	containerResizing?: boolean;
-	requestedPlayerId?: number;
-	requestedPlayerName?: string;
-	playerRequestToken?: number;
+	initialPlayer?: { actorID?: number; name: string };
 }>();
 
 const emit = defineEmits<{
 	spellEventsChange: [events: reviewCooldownEvent[]];
-	playerRequestApplied: [token: number];
 	seekPull: [fightID: number, timestampSeconds: number];
 	openPull: [fightID: number];
 	openDeath: [fightID: number, deathID: number];
@@ -46,7 +43,7 @@ const emit = defineEmits<{
 type SortMode = 'chronological' | 'duration';
 type SortDirection = 'desc' | 'asc';
 type PlayerRole = 'tank' | 'healer' | 'dps' | 'unknown';
-type StoredPlayerSelections = Record<string, number>;
+type StoredPlayerSelections = Record<string, { playerID: number; fightID?: number }>;
 type StoredComparisonPreferences = {
 	sortMode: SortMode;
 	sortDirection: SortDirection;
@@ -90,6 +87,9 @@ type DeathPeriod = {
 };
 type PullRow = {
 	fight: fightDetails;
+	loading: boolean;
+	error?: string;
+	hasData: boolean;
 	pullNumber: number;
 	durationSeconds: number;
 	isAligned: boolean;
@@ -120,10 +120,10 @@ const PULL_LOAD_BATCH_SIZE = 8;
 const AUTO_LOAD_THRESHOLD_PX = 160;
 
 const reviewsStore = useReviewsStore();
-const anchorReportCode = ref(reviewsStore.selectedReportCode);
-const anchorFightID = ref(reviewsStore.selectedFightID);
-const selectedPlayerID = ref<number | null>(null);
-const storedPlayerSelections = ref<StoredPlayerSelections>({});
+const anchorReportCode = computed(() => reviewsStore.selectedReportCode);
+const anchorFight = computed(() => reviewsStore.getSelectedFight);
+const anchorFightID = computed(() => anchorFight.value?.id);
+const storedPlayerSelections = shallowRef<StoredPlayerSelections>({});
 const playerSelectionsLoaded = ref(false);
 const storedAlignmentPhaseKeys = ref<Record<string, string>>({});
 const comparisonPreferencesLoaded = ref(false);
@@ -152,12 +152,9 @@ const scroller = ref<HTMLElement | null>(null);
 const scrollbarTrack = ref<HTMLElement | null>(null);
 const scrollbar = ref({ visible: false, active: false, thumbHeight: 0, thumbTop: 0, maxScroll: 0 });
 let autoLoadPending = false;
-let pendingPlayerRosterValidationFightID: number | null = reviewsStore.selectedFightID;
 const enabledGroupIDSet = computed(() => new Set(props.enabledGroupIds));
 const deathsEnabled = computed(() => enabledGroupIDSet.value.has('deaths'));
-const excludedSpellIDSet = computed(() => new Set(props.excludedSpellIds));
 const reportDetails = computed(() => reviewsStore.getReportDetails);
-const anchorFight = computed(() => reportDetails.value?.fights.find(fight => fight.id === anchorFightID.value) || null);
 const playerSelectionScopeKey = computed(() => {
 	const reportCode = anchorReportCode.value;
 	const fight = anchorFight.value;
@@ -199,51 +196,36 @@ const playerOptions = computed<PlayerOption[]>(() => {
 			|| left.name.localeCompare(right.name)
 		));
 });
+// A raid name opens a new comparison. Resolve it once against that report
+// before the saved preference arrives. Actor IDs are local to the report.
+const selectedPlayerID = ref<number | null>(playerOptions.value.find(player => (
+	props.initialPlayer?.actorID != null
+		? player.id === props.initialPlayer.actorID
+		: player.name === props.initialPlayer?.name
+))?.id ?? null);
 const selectedPlayerOption = computed(() => (
 	playerOptions.value.find(player => player.id === selectedPlayerID.value) || null
 ));
 
-watch(
-	[
-		() => reviewsStore.selectedReportCode,
-		() => reviewsStore.selectedFightID,
-		reportDetails,
-	],
-	([reportCode, fightID]) => {
-		if (!reportCode || !fightID) return;
-		const nextFight = reportDetails.value?.fights.find(fight => fight.id === fightID);
-		if (!nextFight) return;
-
-		const currentAnchor = anchorFight.value;
-		const scopeChanged = reportCode !== anchorReportCode.value
-			|| !currentAnchor
-			|| nextFight.encounterID !== currentAnchor.encounterID
-			|| nextFight.difficulty !== currentAnchor.difficulty;
-		const anchorChanged = reportCode !== anchorReportCode.value || fightID !== anchorFightID.value;
-		if (!anchorChanged) return;
-
-		anchorReportCode.value = reportCode;
-		anchorFightID.value = fightID;
-		resetVisiblePulls();
-		if (scopeChanged) alignmentPhaseKey.value = '';
-		timelineHover.value.visible = false;
-		hideDetail();
-	},
-	{ immediate: true },
-);
+watch([anchorFightID, playerSelectionScopeKey], ([, scope], [, previousScope]) => {
+	resetVisiblePulls();
+	if (scope !== previousScope) alignmentPhaseKey.value = '';
+	timelineHover.value.visible = false;
+	hideDetail();
+});
 
 function parseStoredPlayerSelections(value: unknown): StoredPlayerSelections {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(([key, playerID]) => (
-				key.length > 0
-				&& typeof playerID === 'number'
-				&& Number.isSafeInteger(playerID)
-				&& playerID > 0
-			)),
-	);
+	const selections: StoredPlayerSelections = {};
+	for (const [key, entry] of Object.entries(value)) {
+		// Older preferences stored only the player ID, so check the roster.
+		const playerID = typeof entry === 'number' ? entry : entry?.playerID;
+		if (Number.isSafeInteger(playerID) && playerID > 0) {
+			selections[key] = { playerID, fightID: entry?.fightID };
+		}
+	}
+	return selections;
 }
 
 function parseStoredComparisonPreferences(value: unknown): StoredComparisonPreferences | null {
@@ -283,71 +265,18 @@ function persistComparisonPreferences() {
 	});
 }
 
-function initializePlayerSelection() {
-	if (!playerSelectionsLoaded.value) return;
-
-	const options = playerOptions.value;
-	if (!options.some(option => option.id === selectedPlayerID.value)) {
-		const scopeKey = playerSelectionScopeKey.value;
-		const storedPlayerID = scopeKey ? storedPlayerSelections.value[scopeKey] : null;
-		if (storedPlayerID && options.some(option => option.id === storedPlayerID)) {
-			selectedPlayerID.value = storedPlayerID;
-			return;
-		}
-
-		const anchorPlayerIDs = new Set(anchorFight.value?.friendlyPlayers || []);
-		selectedPlayerID.value = options.find(option => anchorPlayerIDs.has(option.id))?.id || options[0]?.id || null;
-	}
-}
-
 function persistPlayerSelection(playerID: number) {
 	const scopeKey = playerSelectionScopeKey.value;
 	if (!scopeKey) return;
 
-	const selections = parseStoredPlayerSelections({
+	const selections = {
 		...storedPlayerSelections.value,
-		[scopeKey]: playerID,
-	});
+		[scopeKey]: { playerID, fightID: anchorFightID.value },
+	};
 	storedPlayerSelections.value = selections;
 	store.set(PLAYER_SELECTION_STORE_KEY, selections).catch((error: unknown) => {
 		log.error('Failed to persist review cooldown comparison player selection', error);
 	});
-}
-
-function validatePlayerSelectionForActiveFight() {
-	const fightID = pendingPlayerRosterValidationFightID;
-	if (!playerSelectionsLoaded.value || fightID == null) return;
-
-	const activeFight = reportDetails.value?.fights.find(fight => fight.id === fightID);
-	if (!activeFight) return;
-
-	const activePlayerIDs = new Set(activeFight.friendlyPlayers || []);
-	if (selectedPlayerID.value != null && activePlayerIDs.has(selectedPlayerID.value)) {
-		pendingPlayerRosterValidationFightID = null;
-		return;
-	}
-
-	const scopeKey = playerSelectionScopeKey.value;
-	const storedPlayerID = scopeKey ? storedPlayerSelections.value[scopeKey] : null;
-	const fallbackPlayer = (
-		storedPlayerID
-		&& activePlayerIDs.has(storedPlayerID)
-		&& playerOptions.value.some(option => option.id === storedPlayerID)
-			? playerOptions.value.find(option => option.id === storedPlayerID)
-			: playerOptions.value.find(option => activePlayerIDs.has(option.id))
-	);
-
-	if (!fallbackPlayer) {
-		selectedPlayerID.value = null;
-		pendingPlayerRosterValidationFightID = null;
-		return;
-	}
-
-	if (selectedPlayerID.value !== fallbackPlayer.id) {
-		selectedPlayerID.value = fallbackPlayer.id;
-		persistPlayerSelection(fallbackPlayer.id);
-	}
-	pendingPlayerRosterValidationFightID = null;
 }
 
 onMounted(async () => {
@@ -360,7 +289,6 @@ onMounted(async () => {
 		storedPlayerSelections.value = {};
 	} finally {
 		playerSelectionsLoaded.value = true;
-		initializePlayerSelection();
 	}
 });
 
@@ -382,31 +310,29 @@ onMounted(async () => {
 	}
 });
 
-watch(playerOptions, initializePlayerSelection, { immediate: true });
-watch(playerSelectionScopeKey, (scopeKey, previousScopeKey) => {
-	if (scopeKey !== previousScopeKey) {
-		const activeFight = reportDetails.value?.fights.find(
-			fight => fight.id === reviewsStore.selectedFightID,
-		);
-		const selectedPlayerIsPresent = selectedPlayerID.value != null
-			&& Boolean(activeFight?.friendlyPlayers?.includes(selectedPlayerID.value));
-		if (!selectedPlayerIsPresent) selectedPlayerID.value = null;
-	}
-	initializePlayerSelection();
-}, { immediate: true });
+// Resolve the roster before requesting pulls. A user can deliberately choose
+// someone from an older pull. Only a new pull needs an active roster check.
 watch(
-	[
-		() => reviewsStore.selectedFightID,
-		() => playerSelectionsLoaded.value,
-		playerOptions,
-	],
-	([fightID], [previousFightID]) => {
-		if (fightID !== previousFightID) {
-			pendingPlayerRosterValidationFightID = fightID;
+	[anchorReportCode, anchorFightID, playerOptions, playerSelectionsLoaded],
+	([code, fightID, options, loaded], [previousCode, previousID]) => {
+		const active = new Set(anchorFight.value?.friendlyPlayers);
+		const current = code === previousCode ? selectedPlayerID.value : null;
+		const samePull = code === previousCode && fightID === previousID;
+		const retained = options.find(player => player.id === current && (samePull || active.has(player.id)));
+		if (!loaded) {
+			selectedPlayerID.value = retained?.id ?? null;
+			return;
 		}
-		void nextTick(validatePlayerSelectionForActiveFight);
+		const saved = storedPlayerSelections.value[playerSelectionScopeKey.value];
+		// Detaching and reopening the same pull preserve a deliberate choice
+		// of someone who only played on earlier attempts.
+		const next = retained
+			?? options.find(player => player.id === saved?.playerID
+				&& (active.has(player.id) || (samePull && saved.fightID === fightID)))
+			?? options.find(player => active.has(player.id));
+		selectedPlayerID.value = next?.id ?? null;
+		if (next && (current || saved) && next.id !== saved?.playerID) persistPlayerSelection(next.id);
 	},
-	{ immediate: true, flush: 'post' },
 );
 watch(selectedPlayerID, () => {
 	resetVisiblePulls();
@@ -435,37 +361,6 @@ function selectPlayer(playerID: number) {
 	persistPlayerSelection(playerID);
 	isPlayerPickerOpen.value = false;
 }
-
-let appliedPlayerRequestToken: number | null = null;
-function applyRequestedPlayer() {
-	const token = props.playerRequestToken;
-	if (
-		token == null
-		|| token === appliedPlayerRequestToken
-		|| !playerSelectionsLoaded.value
-	) return;
-
-	const requestedPlayer = props.requestedPlayerId != null
-		? playerOptions.value.find(player => player.id === props.requestedPlayerId)
-		: playerOptions.value.find(player => player.name === props.requestedPlayerName);
-	if (!requestedPlayer) return;
-
-	appliedPlayerRequestToken = token;
-	selectPlayer(requestedPlayer.id);
-	emit('playerRequestApplied', token);
-}
-
-watch(
-	[
-		() => props.playerRequestToken,
-		() => props.requestedPlayerId,
-		() => props.requestedPlayerName,
-		playerOptions,
-		() => playerSelectionsLoaded.value,
-	],
-	applyRequestedPlayer,
-	{ immediate: true },
-);
 
 function onPlayerPickerFocusOut(event: FocusEvent) {
 	const nextTarget = event.relatedTarget;
@@ -689,7 +584,7 @@ const alignmentAnchorPercent = computed(() => (
 	(0 - timelineDomain.value.minSeconds) / timelineDomain.value.durationSeconds
 ));
 const currentFightCursorMapping = computed<ReviewTimelineCursorMapping | null>(() => {
-	const fight = reportDetails.value?.fights.find(item => item.id === reviewsStore.selectedFightID);
+	const fight = anchorFight.value;
 	if (!fight) return null;
 	const timelineOriginSeconds = getAlignmentOriginSeconds(fight);
 	if (timelineOriginSeconds == null) return null;
@@ -700,34 +595,25 @@ const currentFightCursorMapping = computed<ReviewTimelineCursorMapping | null>((
 		timelineDurationSeconds: timelineDomain.value.durationSeconds,
 	};
 });
-const longestBossCastData = computed(() => {
-	const reportCode = anchorReportCode.value;
-	const fight = longestEligiblePull.value;
-	return reportCode && fight
-		? reviewsStore.getFightBossCastDataFor(reportCode, fight.id)
-		: null;
-});
-const longestBossCastAbilities = computed(() => {
-	const data = longestBossCastData.value;
-	return data
-		? sortBossCastAbilitiesByFirstOccurrence(data.abilities, data.bossCastEvents)
-		: [];
-});
-const bossCastDetailsIncomplete = computed(() => (
-	longestBossCastData.value?.interruptsComplete === false
-	|| longestBossCastData.value?.targetDetailsComplete === false
-));
+const {
+	bossCastData,
+	bossCastAbilities,
+	bossCastDetailsIncomplete,
+	bossCastError,
+	isBossCastsLoading,
+	retryBossCasts,
+} = useReviewBossCasts(() => longestEligiblePull.value);
 const visibleBossCastAbilityCount = computed(() => {
 	const anchor = anchorFight.value;
 	if (!anchor) return 0;
-	return longestBossCastAbilities.value.filter(ability => (
+	return bossCastAbilities.value.filter(ability => (
 		reviewsStore.isBossCastAbilityEnabled(anchor.encounterID, anchor.difficulty, ability)
 	)).length;
 });
 const filteredBossCastAbilities = computed(() => {
 	const query = bossCastSearchQuery.value.trim().toLowerCase();
-	if (!query) return longestBossCastAbilities.value;
-	return longestBossCastAbilities.value.filter(ability => (
+	if (!query) return bossCastAbilities.value;
+	return bossCastAbilities.value.filter(ability => (
 		ability.name.toLowerCase().includes(query)
 		|| ability.spellID.toString().includes(query)
 		|| ability.sources.some(source => source.name.toLowerCase().includes(query))
@@ -739,7 +625,7 @@ const bossReferenceIsAligned = computed(() => {
 });
 const bossCastLanes = computed<BossCastLane[]>(() => {
 	const fight = longestEligiblePull.value;
-	const data = longestBossCastData.value;
+	const data = bossCastData.value;
 	const anchor = anchorFight.value;
 	if (!fight || !data || !anchor || !reviewsStore.bossCastPreferencesLoaded || !bossReferenceIsAligned.value) return [];
 	const durationSeconds = (fight.endTime - fight.startTime) / 1000;
@@ -764,7 +650,7 @@ const bossCastLanes = computed<BossCastLane[]>(() => {
 		});
 		markersBySpellID.set(event.bossCast.spellID, markers);
 	});
-	return longestBossCastAbilities.value
+	return bossCastAbilities.value
 		.filter(ability => reviewsStore.isBossCastAbilityEnabled(anchor.encounterID, anchor.difficulty, ability))
 		.map(ability => ({ ability, markers: markersBySpellID.get(ability.spellID) || [] }))
 		.filter(lane => lane.markers.length > 0);
@@ -791,18 +677,6 @@ const bossReferenceBounds = computed(() => {
 		end: toTimelinePercent(fight, (fight.endTime - fight.startTime) / 1000) ?? 0,
 	};
 });
-const isBossCastsLoading = computed(() => {
-	const reportCode = anchorReportCode.value;
-	const fight = longestEligiblePull.value;
-	return Boolean(reportCode && fight && reviewsStore.isFightBossCastsLoadingFor(reportCode, fight.id));
-});
-const bossCastError = computed(() => {
-	const reportCode = anchorReportCode.value;
-	const fight = longestEligiblePull.value;
-	return reportCode && fight
-		? reviewsStore.getFightBossCastErrorFor(reportCode, fight.id)
-		: null;
-});
 
 function isBossCastAbilityVisible(ability: reviewBossCastAbility) {
 	const anchor = anchorFight.value;
@@ -826,83 +700,41 @@ function restoreDefaultBossCasts() {
 	void reviewsStore.resetBossCastAbilityPreferences(anchor.encounterID, anchor.difficulty);
 }
 
-function retryLongestBossCasts() {
-	const reportCode = anchorReportCode.value;
-	const fight = longestEligiblePull.value;
-	if (!reportCode || !fight) return;
-	void reviewsStore.ensureFightBossCasts(reportCode, fight.id, true, fight.encounterID);
-}
-
 function setBossCastDisplayMode(mode: 'full' | 'collapsed') {
 	void reviewsStore.setBossCastDisplayMode(mode);
 }
 
-watch(
-	[
-		anchorReportCode,
-		() => longestEligiblePull.value?.id || null,
-		() => longestEligiblePull.value?.encounterID || null,
-		() => reviewsStore.fightBossCastCacheEpoch,
-	],
-	([reportCode, fightID, encounterID]) => {
-		if (!reportCode || !fightID) return;
-		void reviewsStore.ensureBossCastPreferencesLoaded();
-		void reviewsStore.ensureFightBossCasts(reportCode, fightID, false, encounterID || undefined);
-	},
-	{ immediate: true },
-);
-
-function getPlayerEvents(fightID: number) {
-	const reportCode = anchorReportCode.value;
-	const playerID = selectedPlayerID.value;
-	if (!reportCode || !playerID) return [];
-	return (reviewsStore.getFightCooldownDataFor(reportCode, fightID)?.fightCooldownEvents || [])
-		.filter(event => getReviewCooldownDisplayActors(event).some(actor => isSelectedActor(actor)));
-}
-
-const comparisonSpellEvents = computed(() => selectedPulls.value.flatMap(fight => getPlayerEvents(fight.id)));
+// Each reply invalidates just its own pull. Share that player's unfiltered
+// events with the spell picker so filtering never changes the catalog.
+const comparisonPulls = computed(() => selectedPulls.value.map(fight => {
+	const cooldowns = computed(() => reviewsStore.getFightCooldownsFor(anchorReportCode.value, fight.id));
+	const playerEvents = computed(() => (cooldowns.value?.data?.fightCooldownEvents || [])
+		.filter(event => getReviewCooldownDisplayActors(event).some(isSelectedActor)));
+	const row = computed<PullRow>(() => {
+		const events = reviewsStore.getFightEventsFor(anchorReportCode.value, fight.id);
+		return {
+			...buildPullRow(fight, playerEvents.value, events?.data || []),
+			loading: Boolean(events?.loading || cooldowns.value?.loading),
+			hasData: Boolean(events?.data && cooldowns.value?.data),
+			error: cooldowns.value?.error || events?.error,
+		};
+	});
+	return { playerEvents, row };
+}));
+const comparisonSpellEvents = computed(() => comparisonPulls.value.flatMap(pull => pull.playerEvents.value));
 watch(comparisonSpellEvents, events => emit('spellEventsChange', events), { immediate: true });
 
-let loadGeneration = 0;
-async function loadPulls(pulls: fightDetails[]) {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return;
-	const generation = ++loadGeneration;
-	let nextIndex = 0;
-	async function worker() {
-		while (generation === loadGeneration && nextIndex < pulls.length) {
-			const fight = pulls[nextIndex++];
-			await Promise.allSettled([
-				reviewsStore.ensureFightCooldowns(reportCode, fight.id),
-				reviewsStore.ensureFightEvents(reportCode, fight.id, false, fight.encounterID),
-			]);
-		}
-	}
-	await Promise.all([worker(), worker(), worker()]);
-}
-watch(
-	[
-		() => selectedPulls.value.map(fight => fight.id).join(','),
-		() => reviewsStore.fightCooldownCacheEpoch,
-	],
-	() => {
-		void loadPulls(selectedPulls.value);
-	},
-	{ immediate: true },
-);
+// Recheck the compact timeline's pull on entry. Electron can reuse it,
+// retry a failed track or replace an expired result.
+onMounted(() => {
+	const fight = anchorFight.value;
+	if (fight && anchorReportCode.value) void reviewsStore.loadPull(anchorReportCode.value, fight.id, fight.encounterID);
+});
 
-async function retryPull(fightID: number) {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return;
-	await Promise.allSettled([
-		reviewsStore.ensureFightCooldowns(reportCode, fightID, true),
-		reviewsStore.ensureFightEvents(
-			reportCode,
-			fightID,
-			true,
-			reportDetails.value?.fights.find(fight => fight.id === fightID)?.encounterID,
-		),
-	]);
+watch(selectedPulls, pulls => reviewsStore.setComparisonPulls(pulls), { immediate: true });
+
+function retryPull(fight: fightDetails) {
+	if (anchorReportCode.value) reviewsStore.retryPull(anchorReportCode.value, fight.id, fight.encounterID);
 }
 
 function getActorKey(actor?: { id?: number; guid?: number; name?: string }) {
@@ -915,14 +747,12 @@ function isSelectedActor(actor?: { id?: number; name?: string }) {
 	if (actor?.id != null) return actor.id === playerID;
 	return actor?.name === actorByID.value.get(playerID || -1)?.name;
 }
-function buildDeathPeriods(fight: fightDetails): DeathPeriod[] {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return [];
+function buildDeathPeriods(fight: fightDetails, events: fightEvent[]): DeathPeriod[] {
 	const durationSeconds = (fight.endTime - fight.startTime) / 1000;
 	const openDeaths = new Map<string, DeathPeriod>();
 	const periods: DeathPeriod[] = [];
 	let deathID = 0;
-	[...reviewsStore.getFightEventsFor(reportCode, fight.id)]
+	[...events]
 		.sort((left, right) => left.timestamp - right.timestamp)
 		.forEach((event) => {
 			const eventType = event.type.toLowerCase();
@@ -970,11 +800,9 @@ function buildDeathPeriods(fight: fightDetails): DeathPeriod[] {
 	return periods;
 }
 
-function buildEncounterAlerts(fight: fightDetails): EncounterAlertMarker[] {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return [];
+function buildEncounterAlerts(fight: fightDetails, events: fightEvent[]): EncounterAlertMarker[] {
 	const durationSeconds = (fight.endTime - fight.startTime) / 1000;
-	const occurrences = reviewsStore.getFightEventsFor(reportCode, fight.id).flatMap((event, index): EncounterAlertOccurrence[] => {
+	const occurrences = events.flatMap((event, index): EncounterAlertOccurrence[] => {
 		if (!event.encounterAlert) return [];
 		const timestampSeconds = (event.timestamp - fight.startTime) / 1000;
 		if (timestampSeconds < 0 || timestampSeconds > durationSeconds) return [];
@@ -997,54 +825,52 @@ function buildPhases(fight: fightDetails): PhaseMarker[] {
 	}));
 }
 
+function buildPullRow(fight: fightDetails, allPlayerEvents: reviewCooldownEvent[], events: fightEvent[]) {
+	const durationSeconds = (fight.endTime - fight.startTime) / 1000;
+	const isAligned = getAlignmentOriginSeconds(fight) != null;
+	const visibleEvents = isAligned ? allPlayerEvents.filter(event => (
+		getReviewCooldownGroups(event).some(groupID => enabledGroupIDSet.value.has(groupID))
+		&& props.isSpellEnabled(event.cooldown)
+	)) : [];
+	const trackEnds: number[] = [];
+	const cooldowns = visibleEvents
+		.map((event, index) => ({ event, index, timestampSeconds: (event.timestamp - fight.startTime) / 1000 }))
+		.filter(marker => marker.timestampSeconds >= 0 && marker.timestampSeconds <= durationSeconds)
+		.sort((left, right) => left.timestampSeconds - right.timestampSeconds)
+		.map((marker): CooldownMarker => {
+			const percent = toTimelinePercent(fight, marker.timestampSeconds) ?? 0;
+			let track = trackEnds.findIndex(last => percent - last >= 0.028);
+			if (track < 0) track = trackEnds.length;
+			trackEnds[track] = percent;
+			return { ...marker, percent, track, key: `${fight.id}:${marker.event.timestamp}:${marker.event.cooldown.spellID}:${marker.index}` };
+		});
+	const playerIndex = (fight.friendlyPlayers || []).indexOf(selectedPlayerID.value || -1);
+	const spec = playerIndex >= 0 ? fight.friendlySpecs?.[playerIndex] || '' : '';
+	const playerActor = actorByID.value.get(selectedPlayerID.value || -1);
+	const className = playerActor?.subType || playerActor?.type || '';
+	const actorIcon = className && spec
+		? `${className}-${spec.replace(/\s+/g, '')}`
+		: allPlayerEvents
+			.flatMap(event => getReviewCooldownDisplayActors(event))
+			.find(actor => isSelectedActor(actor) && actor.icon)
+			?.icon || '';
+	return {
+		fight,
+		pullNumber: pullNumberByFightID.value.get(fight.id) || fight.id,
+		durationSeconds,
+		isAligned,
+		startPercent: toTimelinePercent(fight, 0) ?? 0,
+		endPercent: toTimelinePercent(fight, durationSeconds) ?? 0,
+		actorIcon,
+		phases: isAligned ? buildPhases(fight) : [],
+		alerts: isAligned ? buildEncounterAlerts(fight, events) : [],
+		cooldowns,
+		deaths: isAligned && deathsEnabled.value ? buildDeathPeriods(fight, events) : [],
+		height: Math.max(50, 23 + Math.max(1, trackEnds.length) * 27),
+	};
+}
 const rows = computed<PullRow[]>(() => {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return [];
-	const result = selectedPulls.value.map((fight): PullRow => {
-		const durationSeconds = (fight.endTime - fight.startTime) / 1000;
-		const isAligned = getAlignmentOriginSeconds(fight) != null;
-		const allPlayerEvents = getPlayerEvents(fight.id);
-		const visibleEvents = isAligned ? allPlayerEvents.filter(event => (
-			getReviewCooldownGroups(event).some(groupID => enabledGroupIDSet.value.has(groupID))
-			&& !excludedSpellIDSet.value.has(event.cooldown.spellID)
-		)) : [];
-		const trackEnds: number[] = [];
-		const cooldowns = visibleEvents
-			.map((event, index) => ({ event, index, timestampSeconds: (event.timestamp - fight.startTime) / 1000 }))
-			.filter(marker => marker.timestampSeconds >= 0 && marker.timestampSeconds <= durationSeconds)
-			.sort((left, right) => left.timestampSeconds - right.timestampSeconds)
-			.map((marker): CooldownMarker => {
-				const percent = toTimelinePercent(fight, marker.timestampSeconds) ?? 0;
-				let track = trackEnds.findIndex(last => percent - last >= 0.028);
-				if (track < 0) track = trackEnds.length;
-				trackEnds[track] = percent;
-				return { ...marker, percent, track, key: `${fight.id}:${marker.event.timestamp}:${marker.event.cooldown.spellID}:${marker.index}` };
-			});
-		const playerIndex = (fight.friendlyPlayers || []).indexOf(selectedPlayerID.value || -1);
-		const spec = playerIndex >= 0 ? fight.friendlySpecs?.[playerIndex] || '' : '';
-		const playerActor = actorByID.value.get(selectedPlayerID.value || -1);
-		const className = playerActor?.subType || playerActor?.type || '';
-		const actorIcon = className && spec
-			? `${className}-${spec.replace(/\s+/g, '')}`
-			: allPlayerEvents
-				.flatMap(event => getReviewCooldownDisplayActors(event))
-				.find(actor => isSelectedActor(actor) && actor.icon)
-				?.icon || '';
-		return {
-			fight,
-			pullNumber: pullNumberByFightID.value.get(fight.id) || fight.id,
-			durationSeconds,
-			isAligned,
-			startPercent: toTimelinePercent(fight, 0) ?? 0,
-			endPercent: toTimelinePercent(fight, durationSeconds) ?? 0,
-			actorIcon,
-			phases: isAligned ? buildPhases(fight) : [],
-			alerts: isAligned ? buildEncounterAlerts(fight) : [],
-			cooldowns,
-			deaths: isAligned && deathsEnabled.value ? buildDeathPeriods(fight) : [],
-			height: Math.max(50, 23 + Math.max(1, trackEnds.length) * 27),
-		};
-	});
+	const result = comparisonPulls.value.map(pull => pull.row.value);
 	return result.sort((left, right) => {
 		const factor = sortDirection.value === 'desc' ? -1 : 1;
 		const difference = sortMode.value === 'duration'
@@ -1362,22 +1188,6 @@ function seekBossReferenceAtEvent(event: MouseEvent) {
 	);
 	if (timestampSeconds != null) emit('seekPull', fight.id, timestampSeconds);
 }
-function cacheKey(fightID: number) { return `${anchorReportCode.value}:${fightID}`; }
-function hasPullData(fightID: number) {
-	const key = cacheKey(fightID);
-	return Object.prototype.hasOwnProperty.call(reviewsStore.savedFightCooldowns, key)
-		&& Object.prototype.hasOwnProperty.call(reviewsStore.savedFightEvents, key);
-}
-function getPullError(fightID: number) {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return null;
-	return reviewsStore.getFightCooldownErrorFor(reportCode, fightID) || reviewsStore.getFightEventsErrorFor(reportCode, fightID);
-}
-function isPullLoading(fightID: number) {
-	const reportCode = anchorReportCode.value;
-	if (!reportCode) return false;
-	return reviewsStore.isFightCooldownsLoadingFor(reportCode, fightID) || reviewsStore.isFightEventsLoadingFor(reportCode, fightID);
-}
 
 let scrollbarTimer: number | null = null;
 let resizeObserver: ResizeObserver | null = null;
@@ -1543,7 +1353,8 @@ watch(
 	{ flush: 'post', immediate: true },
 );
 onBeforeUnmount(() => {
-	loadGeneration++;
+	reviewsStore.setComparisonPulls([]);
+	emit('spellEventsChange', []);
 	scrollbarDrag = null;
 	resizeObserver?.disconnect();
 	if (scrollbarTimer != null) clearTimeout(scrollbarTimer);
@@ -1564,6 +1375,7 @@ onBeforeUnmount(() => {
 						class="flex h-7 w-40 items-center gap-1.5 rounded-sm border border-neutral-500/30 bg-light4 px-1.5 text-left text-xs outline-none hover:border-neutral-400/50 focus:border-sky-500 dark:bg-dark4 xl:w-52"
 						aria-haspopup="listbox"
 						:aria-expanded="isPlayerPickerOpen"
+						:disabled="!playerSelectionsLoaded"
 						@click="isPlayerPickerOpen = !isPlayerPickerOpen"
 					>
 						<img
@@ -1630,8 +1442,8 @@ onBeforeUnmount(() => {
 					:title="bossCastError || 'Choose boss casts shown from the longest pull'"
 					@click="isBossCastPickerOpen = !isBossCastPickerOpen"
 				>
-					{{ isBossCastsLoading ? 'Boss casts...' : `Boss ${visibleBossCastAbilityCount}/${longestBossCastAbilities.length}` }}
-					<span v-if="bossCastDetailsIncomplete" class="font-bold text-amber-500" title="Boss cast details are incomplete" aria-label="Boss cast details are incomplete">!</span>
+					{{ isBossCastsLoading ? 'Boss casts...' : `Boss ${visibleBossCastAbilityCount}/${bossCastAbilities.length}` }}
+					<span v-if="bossCastError || bossCastDetailsIncomplete" class="font-bold text-amber-500" :title="bossCastError || 'Boss cast details are incomplete'" aria-label="Boss cast details are incomplete">!</span>
 					<span aria-hidden="true">▾</span>
 				</button>
 				<span class="hidden rounded-sm border border-neutral-500/25 bg-neutral-500/[0.07] px-2 py-1 tabular-nums text-neutral-500 2xl:inline-flex">{{ selectedPulls.length }}/{{ eligiblePulls.length }} pulls · {{ visibleCooldownCount }} casts · {{ visibleDeathCount }} deaths<span v-if="visibleAlertCount"> · {{ visibleAlertCount }} alerts</span></span>
@@ -1652,7 +1464,7 @@ onBeforeUnmount(() => {
 				</div>
 				<input v-model="bossCastSearchQuery" type="search" placeholder="Search spell, source, or ID" class="h-7 min-w-36 flex-1 border border-neutral-500/30 bg-light4 px-2 text-[11px] outline-none placeholder:text-neutral-500 focus:border-amber-500 dark:bg-dark4" />
 				<button type="button" class="h-7 shrink-0 border border-neutral-500/25 px-2 text-[10px] text-neutral-500 hover:bg-neutral-500/15 hover:text-inherit" @click="restoreDefaultBossCasts">Defaults</button>
-				<button v-if="bossCastDetailsIncomplete" type="button" class="h-7 shrink-0 border border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-700 hover:border-amber-500/70 hover:bg-amber-500/15 focus:outline-none focus:ring-1 focus:ring-amber-500 dark:text-amber-300" title="Boss casts loaded, but a supplemental WCL request failed" @click="retryLongestBossCasts">Details incomplete · Retry</button>
+				<button v-if="bossCastDetailsIncomplete || bossCastError" type="button" :disabled="isBossCastsLoading" class="h-7 shrink-0 border border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-700 hover:border-amber-500/70 hover:bg-amber-500/15 focus:outline-none focus:ring-1 focus:ring-amber-500 dark:text-amber-300" :title="bossCastError || 'Boss casts loaded, but a supplemental WCL request failed'" @click="retryBossCasts">Retry boss casts</button>
 				<button type="button" class="size-7 shrink-0 text-neutral-500 hover:bg-neutral-500/15 hover:text-inherit" aria-label="Close boss cast filters" @click="isBossCastPickerOpen = false">×</button>
 			</div>
 			<div class="mt-2 grid max-h-52 grid-cols-2 gap-1 overflow-x-hidden overflow-y-auto pr-1">
@@ -1672,7 +1484,6 @@ onBeforeUnmount(() => {
 				</button>
 				<div v-if="filteredBossCastAbilities.length === 0" class="col-span-2 flex items-center justify-center gap-2 py-3 text-center text-neutral-500">
 					<span>{{ bossCastError || 'No boss casts match this filter.' }}</span>
-					<button v-if="bossCastError" type="button" class="border border-red-500/35 px-2 py-0.5 text-red-500 hover:bg-red-500/10" @click="retryLongestBossCasts">Retry</button>
 				</div>
 			</div>
 		</div>
@@ -1698,9 +1509,9 @@ onBeforeUnmount(() => {
 				</div>
 			</div>
 			<div class="relative min-h-0 flex-1">
-				<div id="review-cooldown-comparison-scroll-viewport" ref="scroller" class="comparison-scroll h-full min-h-0 overflow-x-hidden overflow-y-auto" @scroll="onScroll" @wheel.passive="onComparisonWheel">
+				<div id="review-cooldown-comparison-scroll-viewport" ref="scroller" class="comparison-scroll h-full min-h-0 overflow-x-hidden overflow-y-auto" :style="{ '--comparison-hover': `${timelineHover.percent * 100}%` }" @scroll="onScroll" @wheel.passive="onComparisonWheel">
 					<div
-						v-if="longestEligiblePull && (isBossCastsLoading || bossCastError || bossCastLanes.length > 0 || (alignmentPhaseKey && longestBossCastAbilities.length > 0 && !bossReferenceIsAligned))"
+						v-if="longestEligiblePull && (isBossCastsLoading || bossCastError || bossCastLanes.length > 0 || (alignmentPhaseKey && bossCastAbilities.length > 0 && !bossReferenceIsAligned))"
 						class="border-b border-amber-700/25"
 						:class="reviewsStore.bossCastDisplayMode === 'collapsed' ? 'sticky top-0 z-[45] bg-light4 shadow-md dark:bg-dark4' : 'bg-amber-950/[0.04] dark:bg-amber-950/10'"
 					>
@@ -1720,10 +1531,10 @@ onBeforeUnmount(() => {
 										<span class="pointer-events-none absolute left-[calc(50%+3px)] top-0 whitespace-nowrap bg-sky-100 px-1 text-[9px] font-semibold normal-case tracking-normal text-sky-700 dark:bg-slate-950/80 dark:text-sky-300">{{ formatPhaseLabel(phase) }}</span>
 									</button>
 								</template>
-								<div v-if="isBossCastsLoading" class="absolute inset-0 flex items-center justify-center text-[10px] text-neutral-500">Loading longest-pull boss casts...</div>
-								<div v-else-if="bossCastError" class="absolute inset-0 flex items-center justify-center text-[10px] text-red-700 dark:text-red-400">Boss casts unavailable</div>
+								<div v-if="isBossCastsLoading && !bossCastData" class="absolute inset-0 flex items-center justify-center text-[10px] text-neutral-500">Loading longest-pull boss casts...</div>
+								<div v-else-if="bossCastError && !bossCastData" class="absolute inset-0 flex items-center justify-center text-[10px] text-red-700 dark:text-red-400">Boss casts unavailable</div>
 								<div v-else-if="!bossReferenceIsAligned" class="absolute inset-0 flex items-center justify-center text-[10px] text-neutral-500">{{ alignmentPhaseLabel }} not reached in longest pull</div>
-								<template v-if="reviewsStore.bossCastDisplayMode === 'collapsed' && bossReferenceIsAligned && !isBossCastsLoading && !bossCastError">
+								<template v-if="reviewsStore.bossCastDisplayMode === 'collapsed' && bossReferenceIsAligned && bossCastData">
 									<div v-if="bossReferenceBounds.start > 0" class="pointer-events-none absolute inset-y-0 left-0 z-[2] bg-black/20" :style="{ width: `${bossReferenceBounds.start * 100}%` }"></div>
 									<div v-if="bossReferenceBounds.end < 1" class="pointer-events-none absolute inset-y-0 right-0 z-[2] bg-black/20" :style="{ left: `${bossReferenceBounds.end * 100}%` }"></div>
 									<div class="pointer-events-none absolute inset-y-0 z-[4] w-0.5" :class="longestEligiblePull.kill ? 'bg-emerald-500/80' : 'bg-red-500/70'" :style="{ left: `${bossReferenceBounds.end * 100}%` }"></div>
@@ -1768,7 +1579,17 @@ onBeforeUnmount(() => {
 						</div>
 						</template>
 					</div>
-					<div v-for="(row, rowIndex) in rows" :key="row.fight.id" :data-comparison-pull-id="row.fight.id" class="flex min-w-0 border-b border-neutral-500/20" :class="rowIndex % 2 ? 'bg-neutral-500/[0.07]' : 'bg-transparent'" :style="{ height: `${row.height}px` }">
+					<!-- Loading a different pull must not repaint all existing icons.
+					     Hover position comes from the viewport. The playback cursor updates itself. -->
+					<div
+						v-for="(row, rowIndex) in rows"
+						:key="row.fight.id"
+						v-memo="[row, rowIndex, hoveredPhaseKey, timelineHover.visible]"
+						:data-comparison-pull-id="row.fight.id"
+						class="flex min-w-0 border-b border-neutral-500/20"
+						:class="rowIndex % 2 ? 'bg-neutral-500/[0.07]' : 'bg-transparent'"
+						:style="{ height: `${row.height}px` }"
+					>
 						<div class="relative z-20 flex shrink-0 items-center gap-1.5 border-r border-neutral-500/25 bg-light4/95 px-2 shadow-[3px_0_7px_rgba(0,0,0,0.1)] dark:bg-dark4/95" style="width: var(--review-timeline-sidebar-width);">
 							<span class="pointer-events-none absolute inset-y-1 left-0 z-20 w-1 bg-sky-500/55" :class="{ 'bg-amber-400/80': row.fight.id === anchorFightID }"></span>
 							<button
@@ -1785,8 +1606,8 @@ onBeforeUnmount(() => {
 									<span class="block truncate text-[10px] tabular-nums text-neutral-500">{{ formatTime(row.durationSeconds, true) }}</span>
 								</span>
 							</div>
-							<button v-if="getPullError(row.fight.id)" type="button" class="relative z-20 shrink-0 text-[10px] text-red-700 hover:underline dark:text-red-400" :title="getPullError(row.fight.id) || ''" @click.stop="retryPull(row.fight.id)">Retry</button>
-							<span v-else-if="isPullLoading(row.fight.id) || !hasPullData(row.fight.id)" class="pointer-events-none relative z-10 size-3 shrink-0 animate-pulse border border-sky-400/60 bg-sky-500/20"></span>
+							<button v-if="row.error" type="button" class="relative z-20 shrink-0 text-[10px] text-red-700 hover:underline dark:text-red-400" :title="row.error" @click.stop="retryPull(row.fight)">Retry</button>
+							<span v-else-if="row.loading || !row.hasData" class="pointer-events-none relative z-10 size-3 shrink-0 animate-pulse border border-sky-400/60 bg-sky-500/20"></span>
 						</div>
 						<div data-pull-plot class="relative min-w-0 flex-1 cursor-pointer overflow-hidden hover:bg-sky-500/[0.025]" @click="seekAtEvent(row, $event)" @mousemove="onTimelineMove(row, $event)" @mouseleave="onTimelineLeave">
 							<div v-for="marker in minuteMarkers" :key="marker.seconds" class="pointer-events-none absolute inset-y-0 z-[1] w-px bg-neutral-500/20" :style="{ left: `${marker.percent * 100}%` }"></div>
@@ -1811,9 +1632,9 @@ onBeforeUnmount(() => {
 								<img v-if="cooldown.event.ability?.abilityIcon" :src="getSpellIconURL(cooldown.event.ability.abilityIcon)" alt="" class="size-full" draggable="false" /><span v-else class="flex size-full items-center justify-center text-[10px] text-white">?</span>
 								<span v-if="cooldown.event.cooldown.interruptSuccessful != null" class="pointer-events-none absolute bottom-0 right-0 flex size-3 items-center justify-center border-l border-t border-black/70 text-[9px] font-black leading-none text-white" :class="cooldown.event.cooldown.interruptSuccessful ? 'bg-emerald-600' : 'bg-red-700'">{{ cooldown.event.cooldown.interruptSuccessful ? '✓' : '×' }}</span>
 							</button>
-							<div v-if="row.isAligned && timelineHover.visible" class="pointer-events-none absolute inset-y-0 z-40 w-px bg-slate-700/60 dark:bg-white/55" :style="{ left: `${timelineHover.percent * 100}%` }"></div>
+							<div v-if="row.isAligned && timelineHover.visible" class="pointer-events-none absolute inset-y-0 z-40 w-px bg-slate-700/60 dark:bg-white/55" style="left: var(--comparison-hover)"></div>
 							<div v-if="!row.isAligned" class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 text-[10px] font-medium text-neutral-500">{{ alignmentPhaseName }} not reached</div>
-							<div v-else-if="hasPullData(row.fight.id) && row.cooldowns.length === 0 && row.deaths.length === 0 && row.alerts.length === 0" class="pointer-events-none absolute inset-0 flex items-center justify-center text-[10px] text-neutral-500">{{ deathsEnabled ? 'No matching cooldowns, deaths, or alerts' : 'No matching cooldowns or alerts' }}</div>
+							<div v-else-if="row.hasData && row.cooldowns.length === 0 && row.deaths.length === 0 && row.alerts.length === 0" class="pointer-events-none absolute inset-0 flex items-center justify-center text-[10px] text-neutral-500">{{ deathsEnabled ? 'No matching cooldowns, deaths, or alerts' : 'No matching cooldowns or alerts' }}</div>
 						</div>
 					</div>
 				</div>
