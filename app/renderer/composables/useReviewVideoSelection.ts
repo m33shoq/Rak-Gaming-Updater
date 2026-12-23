@@ -41,19 +41,28 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 	const reportStartMs = computed(() => options.selectedReport.value?.startTime ?? options.reportDetails.value?.startTime);
 	const recordings = computed(() => Object.values(youtubeVideoInfo.value.byId)
 		.sort((left, right) => right.startTime - left.startTime));
-	const videoList = computed<YouTubeVideo[]>(() => {
-		const newestFirst = recordings.value;
-		const start = reportStartMs.value;
-		if (!selectionIsTimeConstrained.value || start == null) return newestFirst;
 
-		// The fight dropdown can refresh a live report before the report list does.
+	function recordingsInWindow(start: number, end: number): YouTubeVideo[] {
+		const now = Date.now();
+		return recordings.value.filter(video => reviewVideoOverlapsWindow(video, start, end, now));
+	}
+
+	// The indicator describes the whole report, even for a selected pull or
+	// a custom report whose video picker intentionally lists every recording.
+	function getReportVideoCount(report: ReviewReportListItem): number | undefined {
+		if (videoCatalogStatus.value !== 'ready' || !report.endTime) return;
+		return recordingsInWindow(report.startTime, report.endTime).length;
+	}
+
+	const videoList = computed<YouTubeVideo[]>(() => {
+		const start = reportStartMs.value;
+		if (!selectionIsTimeConstrained.value || start == null) return recordings.value;
+
 		const fight = options.selectedFight.value;
 		const windowStart = fight ? start + fight.startTime : start;
 		const windowEnd = fight ? start + fight.endTime
-			: Math.max(options.selectedReport.value?.endTime ?? 0, options.reportDetails.value?.endTime ?? 0);
-		if (!windowEnd) return newestFirst;
-		const now = Date.now();
-		return newestFirst.filter(video => reviewVideoOverlapsWindow(video, windowStart, windowEnd, now));
+			: options.selectedReport.value?.endTime ?? options.reportDetails.value?.endTime;
+		return windowEnd ? recordingsInWindow(windowStart, windowEnd) : recordings.value;
 	});
 
 	function reconcileVideo(): boolean {
@@ -242,6 +251,7 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 
 	return {
 		cancelPendingPlayback,
+		getReportVideoCount,
 		openCustomReport,
 		openVideoFromDeepLink,
 		requestFightSeek,

@@ -29,5 +29,9 @@ export function buildSelectableReviewReports(
 		includedCodes.add(report.code);
 	}
 
-	return selectableReports;
+	// A fight refresh can extend a live report before the next list refresh.
+	return selectableReports.map(report => {
+		const endTime = reportDetailsByCode[report.code]?.endTime;
+		return endTime > report.endTime ? { ...report, endTime } : report;
+	});
 }

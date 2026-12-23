@@ -38,6 +38,7 @@
 	"tabname.obs_integration": "OBS",
 	"reviews.add_youtube_stream": "Добавить трансляцию YouTube",
 	"reviews.select_report": "Выберите отчёт",
+	"reviews.report_video_count": "{count} видео за время отчёта",
 	"reviews.select_custom_report": "Открыть отчёт по URL…",
 	"reviews.pinned_reports": "Закреплённые отчёты",
 	"reviews.custom_report": "Пользовательский отчёт",

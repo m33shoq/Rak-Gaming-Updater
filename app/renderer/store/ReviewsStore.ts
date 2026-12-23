@@ -104,6 +104,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 	const playback = useReviewPlaybackSession(getFightStartTime, getFightDuration);
 	const {
 		cancelPendingPlayback,
+		getReportVideoCount,
 		openCustomReport,
 		openVideoFromDeepLink,
 		requestFightSeek,
@@ -164,6 +165,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		videoList,
 
 		getReports,
+		getReportVideoCount,
 		getSelectableReports,
 		isReportPinnedForSession,
 		setReports,

@@ -228,7 +228,7 @@ const colorMap = {
 						backgroundColor: selectedOption.badgeBackgroundColor,
 					}"
 				>
-					{{ selectedOption.badge }}
+					<slot name="badge" :badge="selectedOption.badge">{{ selectedOption.badge }}</slot>
 				</span>
 				<svg v-if="loading" class="size-4 animate-spin opacity-80" viewBox="0 0 24 24" fill="none">
 					<circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" />
@@ -362,7 +362,7 @@ const colorMap = {
 									backgroundColor: option.badgeBackgroundColor,
 								}"
 							>
-								{{ option.badge }}
+								<slot name="badge" :badge="option.badge">{{ option.badge }}</slot>
 							</span>
 							<span class="col-start-2 row-start-1 justify-self-center text-sm font-semibold tabular-nums text-slate-800 dark:text-white">
 								{{ option.meta }}
@@ -422,7 +422,7 @@ const colorMap = {
 									backgroundColor: option.badgeBackgroundColor,
 								}"
 							>
-								{{ option.badge }}
+								<slot name="badge" :badge="option.badge">{{ option.badge }}</slot>
 							</span>
 						</span>
 						<span

@@ -14,6 +14,7 @@ import {
 	getReviewFightProgress,
 } from '@/reviewFights';
 import { getReviewEncounterArt } from '@/reviewEncounterArt';
+import type { ReviewReportListItem } from '@/reviewReports';
 import { parseWarcraftLogsReportUrl } from '@/wclReportUrl';
 import type { WclRequestResult } from '@/wclRequests';
 
@@ -213,11 +214,25 @@ async function selectCustomReport(): Promise<void> {
 	closeCustomReportDialog();
 }
 
+function reportOption(report: ReviewReportListItem) {
+	return {
+		label: `${report.title}, ${formatReportDateTime(report.startTime)}`,
+		menuLabel: report.title,
+		meta: formatFightStartTime(report.startTime),
+		badge: reviewsStore.getReportVideoCount(report)?.toString(),
+		section: reviewsStore.isReportPinnedForSession(report.code)
+			? t('reviews.pinned_reports')
+			: formatReportDate(report.startTime),
+		value: report.code,
+	};
+}
+
 const reportOptions = computed(() => {
 	const options: Array<{
 		label: string;
 		menuLabel?: string;
 		meta?: string;
+		badge?: string;
 		section?: string;
 		value: string | null | undefined;
 		disabled?: boolean;
@@ -241,26 +256,13 @@ const reportOptions = computed(() => {
 		const details = reviewsStore.getReportDetails?.code === selectedReportCode
 			? reviewsStore.getReportDetails
 			: null;
-		options.push({
-			label: details
-				? `${details.title} · ${formatReportDateTime(details.startTime)}`
-				: `${t('reviews.custom_report')} · ${selectedReportCode}`,
-			menuLabel: details?.title,
-			meta: details ? formatFightStartTime(details.startTime) : undefined,
-			section: details ? formatReportDate(details.startTime) : undefined,
+		options.push(details ? reportOption(details) : {
+			label: `${t('reviews.custom_report')} ${selectedReportCode}`,
 			value: selectedReportCode,
 		});
 	}
 
-	options.push(...reviewsStore.getSelectableReports.map(report => ({
-		label: `${report.title} · ${formatReportDateTime(report.startTime)}`,
-		menuLabel: report.title,
-		meta: formatFightStartTime(report.startTime),
-		section: reviewsStore.isReportPinnedForSession(report.code)
-			? t('reviews.pinned_reports')
-			: formatReportDate(report.startTime),
-		value: report.code,
-	})));
+	options.push(...reviewsStore.getSelectableReports.map(reportOption));
 
 	const lastReport = reviewsStore.getReports.at(-1);
 	if (lastReport?.endTime && reviewsStore.hasOlderReports) {
@@ -427,7 +429,24 @@ const fightDropdownEmpty = computed(() => (
 				:error="reportDropdownError"
 				:on-open="reviewsStore.requestReports"
 				:on-retry="retryReportLoad"
-			/>
+			>
+				<template #badge="{ badge }">
+					<span
+						class="ml-1.5 inline-flex h-[18px] min-w-10 items-center justify-center gap-1 rounded px-1 align-middle"
+						:class="badge === '0'
+							? 'text-slate-500 dark:text-slate-400'
+							: 'bg-sky-100 text-sky-800 dark:bg-sky-400/15 dark:text-sky-300'"
+						:title="t('reviews.report_video_count', Number(badge))"
+					>
+						<svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor" class="size-3.5">
+							<rect x="1" y="3" width="10" height="10" rx="2" />
+							<path d="M12 6 15.5 4v8L12 10Z" />
+						</svg>
+						<span aria-hidden="true">{{ badge }}</span>
+						<span class="sr-only">{{ t('reviews.report_video_count', Number(badge)) }}</span>
+					</span>
+				</template>
+			</Dropdown>
 			<Dropdown
 				v-model="reviewsStore.selectedFightID"
 				:options="fightOptions"

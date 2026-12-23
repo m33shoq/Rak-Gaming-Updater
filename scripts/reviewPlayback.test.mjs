@@ -232,6 +232,37 @@ async function setup(t, videoInfo = videos, { delayed = false, detached = false,
 	};
 }
 
+test('report video counts use the whole report even when a pull or a custom URL changes the picker', async t => {
+	const { store } = await setup(t);
+	// The cached fight data covers a later stream than the report summary.
+	store.setReports([{ ...report, endTime: 1_500_000 }]);
+	store.selectReport(report.code, 4);
+	await settle();
+	const count = () => store.getReportVideoCount(store.getSelectableReports[0]);
+	assert.deepEqual(store.videoList.map(video => video.id), [late.id]);
+	assert.equal(count(), 2);
+	store.selectedFightID = null;
+	assert.equal(count(), store.videoList.length);
+
+	store.pinReportForSession(report.code);
+	assert.equal(store.videoList.length, 3);
+	assert.equal(count(), 2);
+	store.youtubeVideoInfo = { byId: { older } };
+	assert.equal(count(), 0);
+	store.youtubeVideoInfo = { byId: { ...videos.byId, live: { id: 'live', startTime: 2_500_000, duration: 0 } } };
+	assert.equal(count(), 3);
+});
+
+test('an unavailable recording catalog does not imply a report has zero videos', async t => {
+	const { store } = await setup(t, { byId: {} });
+	for (const status of ['loading', 'error']) {
+		store.videoCatalogStatus = status;
+		assert.equal(store.getReportVideoCount(report), undefined);
+	}
+	store.videoCatalogStatus = 'ready';
+	assert.equal(store.getReportVideoCount(report), 0);
+});
+
 test('opening a custom report with a fight dispatches only the pull seek', async t => {
 	const { store, calls } = await setup(t);
 	assert.equal(await store.openCustomReport(report.code, 3), 'selected');

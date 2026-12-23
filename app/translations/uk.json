@@ -38,6 +38,7 @@
 	"tabname.obs_integration": "OBS",
 	"reviews.add_youtube_stream": "Додати трансляцію YouTube",
 	"reviews.select_report": "Виберіть звіт",
+	"reviews.report_video_count": "{count} відео за час звіту",
 	"reviews.select_custom_report": "Відкрити звіт за URL…",
 	"reviews.pinned_reports": "Закріплені звіти",
 	"reviews.custom_report": "Користувацький звіт",

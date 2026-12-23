@@ -38,6 +38,7 @@
 	"tabname.obs_integration": "OBS",
 	"reviews.add_youtube_stream": "YouTube 스트림 추가",
 	"reviews.select_report": "보고서 선택",
+	"reviews.report_video_count": "보고서 시간대에 해당하는 영상 {count}개",
 	"reviews.select_custom_report": "URL에서 보고서 열기…",
 	"reviews.pinned_reports": "고정된 보고서",
 	"reviews.custom_report": "사용자 지정 보고서",

@@ -116,6 +116,7 @@
 	"backups.openbackupsfolder": "Open Backups Folder",
 	"reviews.add_youtube_stream": "Add YouTube Stream",
 	"reviews.select_report": "Select Report",
+	"reviews.report_video_count": "{count} video overlaps this report | {count} videos overlap this report",
 	"reviews.select_custom_report": "Open report from URL…",
 	"reviews.pinned_reports": "Pinned reports",
 	"reviews.custom_report": "Custom report",
