@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import nativeFs, { createWriteStream } from 'node:fs';
+import { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -769,6 +770,7 @@ test('the updater tab renders real progress and retry availability in every loca
 		{ status: 'queued', canInstall: false },
 		{ status: 'installing', canInstall: false },
 		{ status: 'downloaderror', error: 'Offline', canInstall: true },
+		{ status: 'downloaderror', error: 'Access denied', canInstall: false },
 	];
 	view.entries = states.map((state, i) => ({ file: { ...fileData, fileName: 'Addon' + i }, state }));
 	for (const locale of ['en', 'ru', 'uk', 'ko']) {
@@ -777,9 +779,12 @@ test('the updater tab renders real progress and retry availability in every loca
 		const html = await renderToString(app);
 		const buttons = Array.from(html.matchAll(/<button\b([^>]*)>\s*<span>([^<]+)<\/span>/g));
 		assert.equal(buttons.length, states.length);
-		assert.deepEqual(buttons.map(match => /\sdisabled(?:\s|=|$)/.test(match[1])), [true, true, true, true, false]);
-		assert.deepEqual(buttons.map(match => match[2]), ['receiving', 'downloading', 'queued', 'installing', 'downloaderror']
-			.map(key => strings['downloadreason.' + key].replace('{percent}', '100').replace('{error}', 'Offline')));
+		assert.deepEqual(buttons.map(match => /\sdisabled(?:\s|=|$)/.test(match[1])), [true, true, true, true, false, true]);
+		assert.deepEqual(buttons.map(match => match[2]), ['receiving', 'downloading', 'queued', 'installing', 'retry', 'checkfailed']
+			.map(key => strings['downloadreason.' + key].replace('{percent}', '100')));
+		for (const message of ['Offline', 'Access denied']) {
+			assert.ok(html.includes(strings['downloadreason.downloaderror'].replace('{error}', message)));
+		}
 	}
 });
 
@@ -1271,7 +1276,69 @@ test('local publication failures and unsafe ZIPs never try a second transport', 
 	assert.equal(await read('Addon/old.lua'), 'old');
 });
 
-for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated', 'invalid zip', 'corrupt directory', 'wrong content']) {
+for (const route of ['direct', 'signed']) {
+	test(`a disk failure during the ${route} transfer does not retry another source or reconnect`, async t => {
+		const { wow, zip, fileData, read } = await fixture();
+		host.wow = wow;
+		host.autoUpdate = true;
+		t.after(() => { delete host.autoUpdate; });
+		const diskError = Object.assign(new Error('No space left'), { code: 'ENOSPC' });
+		const order = [];
+		const socket = new EventEmitter();
+		socket.connected = true;
+		socket.timeout = () => socket;
+		socket.emitWithAck = async () => {
+			order.push('request link');
+			return { signedURL: 'https://storage.invalid/file' };
+		};
+		socket.on(SOCKET_EVENTS.UPDATER_DOWNLOAD_REQUEST, ({ requestId }) => {
+			order.push('socket');
+			socket.emit(SOCKET_EVENTS.UPDATER_DOWNLOAD_ERROR, { requestId, error: 'Wrong cause' });
+		});
+		host.fetch = async url => {
+			const direct = url.startsWith('https://updater.invalid/');
+			order.push(direct ? 'direct' : 'signed');
+			if (direct && route === 'signed') return new Response(null, { status: 503 });
+			return new Response(await fs.readFile(zip));
+		};
+		t.mock.method(nativeFs, 'createWriteStream', () => new Writable({
+			write(_chunk, _encoding, callback) { callback(diskError); },
+		}));
+		const service = new FileManagementService(socket);
+		const updates = new AddonUpdateService(service);
+		const install = t.mock.method(updates, 'install');
+		await updates.reconcile([fileData]);
+		await install.mock.calls[0].result;
+		await updates.resumeAutomaticUpdates('reconnected');
+		assert.equal(install.mock.callCount(), 1);
+		assert.deepEqual(order, route === 'direct' ? ['direct'] : ['direct', 'request link', 'signed']);
+		assert.deepEqual(updates.entries[0].state, { status: 'downloaderror', canInstall: true, error: diskError.message });
+		assert.equal(await read('Addon/old.lua'), 'old');
+		assert.equal(service.isBusy, false);
+	});
+}
+
+test('a local read error during ZIP validation preserves the disk error without another download', async t => {
+	const { wow, fileData, zip, read } = await fixture();
+	host.wow = wow;
+	const bytes = await fs.readFile(zip);
+	const firstData = 30 + bytes.readUInt16LE(26) + bytes.readUInt16LE(28);
+	const diskError = Object.assign(new Error('Cannot read local file'), { code: 'EIO', syscall: 'read' });
+	const readBytes = nativeFs.read;
+	t.mock.method(nativeFs, 'read', (fd, buffer, offset, length, position, callback) => {
+		if (position === firstData) return setImmediate(callback, diskError);
+		return readBytes(fd, buffer, offset, length, position, callback);
+	});
+	host.fetch = async () => new Response(bytes);
+	const socket = { connected: true, timeout: t.mock.fn() };
+	const service = new FileManagementService(socket);
+	await assert.rejects(service.downloadAndInstall(fileData), { code: 'EIO', message: diskError.message });
+	assert.equal(socket.timeout.mock.callCount(), 0);
+	assert.equal(await read('Addon/old.lua'), 'old');
+	assert.equal(service.isBusy, false);
+});
+
+for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated', 'invalid zip', 'corrupt directory', 'wrong content', 'broken stream']) {
 	test('download fallback and cleanup, ' + route, async () => {
 		const { wow, fileData, zip, read } = await fixture();
 		const data = await fs.readFile(zip);
@@ -1291,6 +1358,9 @@ for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated'
 			order.push(direct ? 'direct' : 'signed');
 			assert.equal(options.headers.Authorization, direct ? 'Bearer test-only' : undefined);
 			if (direct && route === 'invalid zip') return new Response('Maintenance', { status: 200 });
+			if (direct && route === 'broken stream') return new Response(new ReadableStream({
+				start(controller) { controller.error(new Error('Connection reset')); },
+			}));
 			if (direct && route === 'corrupt directory') {
 				const damaged = Buffer.from(data);
 				const offset = damaged.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
@@ -1300,7 +1370,7 @@ for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated'
 			}
 			if (wrong) return new Response(wrong);
 			if (direct && route !== 'direct') throw new Error('Offline');
-			if (!direct && !['signed', 'invalid zip', 'corrupt directory'].includes(route)) return new Response('Not available', { status: 503 });
+			if (!direct && !['signed', 'invalid zip', 'corrupt directory', 'broken stream'].includes(route)) return new Response('Not available', { status: 503 });
 			return new Response(data, { headers: { 'content-length': String(data.length) } });
 		};
 		const socket = new EventEmitter();
@@ -1337,7 +1407,7 @@ for (const route of ['direct', 'signed', 'socket', 'signing failed', 'truncated'
 		if (route !== 'direct') {
 			expected.push('request link');
 			if (route !== 'signing failed') expected.push('signed');
-			if (!['signed', 'invalid zip', 'corrupt directory'].includes(route)) expected.push('socket');
+			if (!['signed', 'invalid zip', 'corrupt directory', 'broken stream'].includes(route)) expected.push('socket');
 		}
 		assert.deepEqual(order, expected);
 		if (route === 'truncated') {

@@ -29,6 +29,8 @@
 	"downloadreason.downloading": "Загрузка... {percent}%",
 	"downloadreason.checking": "Проверка...",
 	"downloadreason.downloaderror": "Ошибка: {error}",
+	"downloadreason.retry": "Повторить",
+	"downloadreason.checkfailed": "Ошибка проверки",
 	"tabname.updater": "Главная",
 	"tabname.pusher": "Пушер",
 	"tabname.settings": "Настройки",

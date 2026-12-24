@@ -29,6 +29,8 @@
 	"downloadreason.downloading": "Завантаження... {percent}%",
 	"downloadreason.checking": "Перевірка...",
 	"downloadreason.downloaderror": "Помилка: {error}",
+	"downloadreason.retry": "Повторити",
+	"downloadreason.checkfailed": "Помилка перевірки",
 	"tabname.updater": "Головна",
 	"tabname.pusher": "Пушер",
 	"tabname.settings": "Налаштування",

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
+import type { AddonInstallState } from '@/events';
 
 import TabContent from '@/renderer/components/TabContent.vue';
 import UIButton from '@/renderer/components/Button.vue';
@@ -19,6 +20,12 @@ const { wowPath, selectPath, installBusy } = useWoWPath();
 const autoUpdate = getElectronStoreRef('autoUpdate', false);
 
 const fileRequestCooldown = ref(false);
+
+function installLabel(state: AddonInstallState) {
+	if (state.status === 'downloaderror') return state.canInstall ? 'retry' : 'checkfailed';
+	if (state.status === 'downloading' && state.percent === null) return 'receiving';
+	return state.status;
+}
 
 function refreshFiles() {
 	fileRequestCooldown.value = true;
@@ -73,7 +80,8 @@ function refreshFiles() {
 				<template #default>
 					<div v-for="{ file, state } in uploadedFilesStore.entries"
 						:key="file.publicationId ?? (file.displayName + file.hash + file.relativePath + file.timestamp)"
-						class="line-item dark:bg-dark4 bg-light4">
+						class="line-item dark:bg-dark4 bg-light4"
+						:class="{ 'install-failed': state.status === 'downloaderror' }">
 						<div class="line-item-element flex flex-col items-start">
 							<span class="scroll-list-item-main-text">
 								{{ file.displayName }}
@@ -86,13 +94,24 @@ function refreshFiles() {
 							{{ file.timestamp ? new Date(file.timestamp * 1000).toLocaleString() : 'Unknown' }}
 						</span>
 						<UIButton class="line-item-element w-54 justify-center-safe h-7/10"
-							:label="$t('downloadreason.' + (state.status === 'downloading' && state.percent === null ? 'receiving' : state.status), state)"
+							:label="$t('downloadreason.' + installLabel(state), state)"
 							@click="uploadedFilesStore.downloadFile(file)"
 							:disabled="!state.canInstall"
 						/>
+						<p v-if="state.status === 'downloaderror'" role="status"
+							class="line-item-element col-span-full select-text wrap-anywhere pb-2 text-sm text-red-700 dark:text-red-300">
+							{{ $t('downloadreason.downloaderror', state) }}
+						</p>
 					</div>
 				</template>
 			</ScrollFrame>
 		</template>
 	</TabContent>
 </template>
+
+<style scoped>
+.line-item.install-failed {
+	height: auto;
+	grid-template-rows: 64px auto;
+}
+</style>

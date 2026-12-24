@@ -29,6 +29,8 @@
 	"downloadreason.downloading": "Downloading... {percent}%",
 	"downloadreason.checking": "Checking...",
 	"downloadreason.downloaderror": "Error: {error}",
+	"downloadreason.retry": "Retry",
+	"downloadreason.checkfailed": "Check failed",
 	"tabname.updater": "Updater",
 	"tabname.pusher": "Pusher",
 	"tabname.settings": "Settings",

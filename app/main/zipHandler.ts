@@ -268,6 +268,8 @@ export async function validateZipFile(
 					});
 					stream.once('error', (error) => {
 						clearStreamTimeout();
+						// yauzl forwards filesystem read errors through the inflate stream.
+						if ('syscall' in error) return fail(error);
 						fail(new ArchiveIntegrityError(`Could not decompress ZIP entry ${entry.fileName}: ${error.message}`));
 					});
 					stream.once('close', () => {

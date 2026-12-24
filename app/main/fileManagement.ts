@@ -24,9 +24,10 @@ type DownloadProgress = (size: number, total: number) => void;
 
 type ReportProgress = (progress: AddonInstallProgress) => void;
 
-// Mark failures at the transport boundary. Disk errors, HTTP rejections,
-// invalid archives and failed live moves must never become reconnect work.
-export class DownloadInterruptedError extends Error {}
+// Another source can resolve a rejected request or broken transfer. Only
+// interrupted transfers qualify for automatic retry on reconnect.
+class DownloadSourceError extends Error {}
+export class DownloadInterruptedError extends DownloadSourceError {}
 
 function interrupted(error: unknown): never {
 	throw new DownloadInterruptedError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -44,7 +45,7 @@ async function downloadHttp(file: FileData, output: string, progress: DownloadPr
 			credentials: 'omit',
 			signal: controller.signal,
 		}).catch(interrupted);
-		if (!response.ok || !response.body) throw new Error(`Download failed (HTTP ${response.status})`);
+		if (!response.ok || !response.body) throw new DownloadSourceError(`Download failed (HTTP ${response.status})`);
 		const length = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length'));
 		let size = 0;
 		const input = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
@@ -153,8 +154,9 @@ export class FileManagementService {
 	}
 
 	private async downloadFromStorage(file: FileData, output: string, progress: DownloadProgress) {
-		const { signedURL } = await this.socket.timeout(DOWNLOAD_TIMEOUT_MS).emitWithAck('request-download-url', file).catch(interrupted);
-		if (!signedURL || new URL(signedURL).protocol !== 'https:') throw new Error('Storage link unavailable');
+		const link = await this.socket.timeout(DOWNLOAD_TIMEOUT_MS).emitWithAck('request-download-url', file).catch(interrupted);
+		const signedURL = link?.signedURL;
+		if (!signedURL || URL.parse(signedURL)?.protocol !== 'https:') throw new DownloadSourceError('Storage link unavailable');
 		await downloadHttp(file, output, progress, signedURL);
 	}
 
@@ -228,14 +230,12 @@ export class FileManagementService {
 			await getInstallDirectory(wowPath, file);
 			for (const [index, download] of sources.entries()) {
 				if (!isCurrent()) return;
-				let downloaded = false;
 				try {
 					if (index > 0) {
 						lastPercent = null;
 						report?.({ status: 'downloading', percent: null });
 					}
 					await download();
-					downloaded = true;
 					if (!isCurrent()) return;
 					report?.({ status: 'queued' });
 					// Packages can share companion folders. Only serialize the install,
@@ -259,7 +259,7 @@ export class FileManagementService {
 					this.installing = finished;
 					return await install;
 				} catch (error) {
-					if (downloaded && !(error instanceof ArchiveIntegrityError)) throw error;
+					if (!(error instanceof DownloadSourceError || error instanceof ArchiveIntegrityError)) throw error;
 					if (!await canPublish()) return;
 					if (index === sources.length - 1 || !this.socket.connected) throw error;
 					// Fetch errors can contain the signed URL.

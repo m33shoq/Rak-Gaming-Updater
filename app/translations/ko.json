@@ -29,6 +29,8 @@
 	"downloadreason.downloading": "다운로드 중... {percent}%",
 	"downloadreason.checking": "확인 중...",
 	"downloadreason.downloaderror": "오류: {error}",
+	"downloadreason.retry": "다시 시도",
+	"downloadreason.checkfailed": "확인 실패",
 	"tabname.updater": "업데이터",
 	"tabname.pusher": "푸셔",
 	"tabname.settings": "설정",
