@@ -18,8 +18,6 @@ const connectionErrorDisplay = ref('');
 let connectionErrorInterval: NodeJS.Timeout | null = null;
 
 async function handleLogin() {
-	log.info('Login attempt with:', username.value, password.value);
-
 	loginStore.setConnectionError('');
 	loginStore.setDisconnectReason('');
 
