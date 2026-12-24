@@ -4,7 +4,7 @@ The development-only builder follows the same client DB relationships used by
 WoW's map UI: UiMap -> UiMapXMapArt -> UiMapArtTile. UiMapAssignment provides
 the terrain or WMO-local coordinate rectangle used to place the finished art
 behind WCL positions. Source DB2 rows and BLP payloads are downloaded from Wago
-for a pinned Retail build; the shipped application only reads local WebP assets.
+for a pinned WoW build; the shipped application only reads local WebP assets.
 
 Pillow 11.3.0 or newer is recommended. Rebuild all configured raid floors with:
 
@@ -21,21 +21,25 @@ import argparse
 import csv
 import json
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO, StringIO
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from PIL import Image
 
 
-SOURCE_BUILD = "12.1.5.70391"
+SOURCE_BUILD = "12.2.0.71601"  # Eclipse PTR
 DEFAULT_UI_MAP_IDS = (
     2606, 2607, 2608, 2609, 2610,  # The Venomous Abyss
     2632,  # The Tidebound Grotto
     2669, 2670,  # The Unbinding of Kith'ix
+    2698,  # The Gearhold
+    2705, 2706, 2707, 2708, 2709, 2710, 2711, 2713,  # The Worldcore
 )
 DEFAULT_LEVELS = (1, 2, 4, 8)
 OUTPUT_TILE_PIXELS = 1024
@@ -73,7 +77,16 @@ class UiMapSource:
 
 def fetch_bytes(url: str) -> bytes:
     request = Request(url, headers={"User-Agent": "RG-Updater replay map builder"})
-    with urlopen(request, timeout=45) as response:
+    try:
+        response = urlopen(request, timeout=45)
+    except HTTPError as error:
+        if error.code != 429:
+            raise
+        # A full build now exceeds Wago's per-minute CASC request allowance.
+        retry_after = error.headers.get("Retry-After", "")
+        time.sleep(int(retry_after) if retry_after.isdigit() else 60)
+        response = urlopen(request, timeout=45)
+    with response:
         return response.read()
 
 
@@ -104,7 +117,6 @@ def fetch_db2_tables(build: str) -> dict[str, list[dict[str, str]]]:
 
 
 def coordinate_mapping(
-    _wmo_doodad_placement_id: int,
     region_0: float,
     region_1: float,
     region_3: float,
@@ -157,9 +169,8 @@ def resolve_sources(
             f"base art layer for UiMap {ui_map_id}",
         )
 
-        # Phase/order variants commonly duplicate an assignment. Reject truly
-        # different rectangles because selecting one silently would misalign a
-        # replay and be much harder to diagnose than a failed build.
+        # Different WMO placements can describe the same world rectangle.
+        # Only the map and the four coordinates affect projection.
         assignments = [
             row for row in tables["UiMapAssignment"]
             if int(row["UiMapID"]) == ui_map_id
@@ -168,10 +179,14 @@ def resolve_sources(
             and float(row["UiMax_0"]) == 1
             and float(row["UiMax_1"]) == 1
         ]
+        if ui_map_id == 2705:
+            # Use the Worldcore-wide area assignment. The other row describes
+            # only WMO group 82316 above Z=78, also shared with floor 2706.
+            assignments = [row for row in assignments if int(row["AreaID"]) == 17174]
+
         distinct_assignments = {
             (
                 int(row["MapID"]),
-                int(row["WMODoodadPlacementID"]),
                 float(row["Region_0"]),
                 float(row["Region_1"]),
                 float(row["Region_3"]),
@@ -185,7 +200,6 @@ def resolve_sources(
         )
         (
             world_map_id,
-            wmo_doodad_placement_id,
             region_0,
             region_1,
             region_3,
@@ -193,7 +207,6 @@ def resolve_sources(
         ) = assignment
 
         bounds, coordinate_transform = coordinate_mapping(
-            wmo_doodad_placement_id,
             region_0,
             region_1,
             region_3,
@@ -282,14 +295,13 @@ def resolve_fallback_maps(
         (
             world_map_id,
             area_id,
-            wmo_doodad_placement_id,
+            _wmo_doodad_placement_id,
             region_0,
             region_1,
             region_3,
             region_4,
         ) = next(iter(assignments))
         bounds, coordinate_transform = coordinate_mapping(
-            wmo_doodad_placement_id,
             region_0,
             region_1,
             region_3,
@@ -444,7 +456,7 @@ def main() -> None:
         nargs="*",
         help="only rebuild these UiMap floors (default: all configured raid floors)",
     )
-    parser.add_argument("--build", default=SOURCE_BUILD, help="Retail build used by Wago CASC/DB2")
+    parser.add_argument("--build", default=SOURCE_BUILD, help="WoW build used by Wago CASC/DB2")
     parser.add_argument(
         "--levels",
         type=int,

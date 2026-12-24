@@ -122,24 +122,23 @@ interface ReplayMapManifest {
  *
  * WCL positions are hundredths of a yard on the server and are normalized to
  * yards before reaching this module. A position event may identify the UiMap
- * floor directly or only its shared terrain Map ID. Direct floor IDs win. For
- * a terrain ID, `resolveReplayMapDefinition` narrows candidates using fight
- * floor metadata and observed positions, which avoids hard-coded encounter
- * offsets and keeps multi-floor instances usable.
+ * floor directly or only its shared terrain Map ID. The fight's floor list
+ * disambiguates IDs shared by both namespaces. For a terrain ID,
+ * `resolveReplayMapDefinition` uses the fight's floors and observed positions.
  *
  * Adding or updating floors
  * -------------------------
  * 1. Find the UiMap floor IDs in WCL fight `maps { id }` metadata or in
  *    `https://wago.tools/db2/UiMap`. Do not use the terrain Map ID as builder
  *    input; several floors commonly share it.
- * 2. Add current raid floors to DEFAULT_UI_MAP_IDS in the builder, or validate
- *    one floor first with:
+ * 2. Add current raid floors to DEFAULT_UI_MAP_IDS. When changing SOURCE_BUILD,
+ *    regenerate all floors and the fallback index together.
  *
- *        python scripts/build_replay_maps.py <UI_MAP_ID>
+ *        python scripts/build_replay_maps.py
  *
- *    Pillow is the only development dependency. The Retail build is pinned so
- *    FileDataIDs and DB rows are reproducible. A partial build replaces only
- *    the requested manifest entries and leaves other bundled floors intact.
+ *    Install Pillow first. To rebuild a single floor, append its UiMap ID to
+ *    the command. The existing manifest must match the pinned build, tile
+ *    size and manifest version for a partial build.
  * 3. The builder rejects missing/ambiguous art or world assignments. Do not
  *    silence that check with a guessed rectangle: a failed build is safer than
  *    a convincing but misaligned replay. Phase-specific art needs an explicit
@@ -177,7 +176,7 @@ interface ReplayMapManifest {
  * tile dimensions casually; fewer files also means much larger unavoidable
  * per-tile GPU allocations.
  *
- * Current data/assets snapshot: Retail 12.1.5.70391.
+ * Current data/assets snapshot: Eclipse PTR 12.2.0.71601.
  */
 
 const manifest = replayMapManifest as ReplayMapManifest;
@@ -360,21 +359,21 @@ function chooseByObservedPositions(
 	return bestMatch?.matches ? bestMatch.definition : undefined;
 }
 
-/** Resolve exact floor art first, then disambiguate a shared terrain map. */
+/** A UiMap ID can also be another instance's terrain ID (e.g. Worldcore and Undermine, 2706). */
 export function resolveReplayMapDefinition(
 	eventMapID: number | undefined,
 	uiMapIDs: readonly number[],
 	points: readonly ReplayMapPoint[] = [],
 ): ReplayMapDefinition | undefined {
-	if (eventMapID != null) {
-		const exact = REPLAY_MAPS.get(eventMapID);
-		if (exact) return exact;
-	}
+	const exact = eventMapID == null ? undefined : REPLAY_MAPS.get(eventMapID);
+	if (exact && uiMapIDs.includes(exact.uiMapID)) return exact;
 
 	const fightMaps = uiMapIDs.flatMap(uiMapID => {
 		const definition = REPLAY_MAPS.get(uiMapID);
 		return definition ? [definition] : [];
 	});
+	if (exact && !fightMaps.some(map => map.worldMapID === eventMapID)) return exact;
+
 	const terrainMaps = eventMapID == null ? [] : (WORLD_MAPS.get(eventMapID) || []);
 	const candidates = fightMaps.length
 		? fightMaps.filter(definition => !terrainMaps.length || terrainMaps.includes(definition))

@@ -1,6 +1,6 @@
 {
 	"version": 3,
-	"sourceBuild": "12.1.5.70391",
+	"sourceBuild": "12.2.0.71601",
 	"tilePixels": 1024,
 	"maps": [
 		{
@@ -315,6 +315,393 @@
 				"top": 1279.1666259766,
 				"right": 440.0,
 				"bottom": 1745.8333740234
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2698,
+			"worldMapID": 3086,
+			"name": "Gearhold",
+			"artID": 2225,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": 662.5,
+				"top": 825.0,
+				"right": 1487.5,
+				"bottom": 1375.0
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2705,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2238,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -2197.919921875,
+				"top": -5693.75,
+				"right": -1033.3299560547,
+				"bottom": -4916.669921875
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2706,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2237,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -2075.0,
+				"top": -6290.0,
+				"right": -725.0,
+				"bottom": -5390.0
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2707,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2236,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -1490.0,
+				"top": -6570.8798828125,
+				"right": -238.25,
+				"bottom": -5736.3798828125
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2708,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2235,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -922.5,
+				"top": -6340.0,
+				"right": -622.5,
+				"bottom": -6140.0
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2709,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2234,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -1052.5,
+				"top": -5860.0,
+				"right": -467.5,
+				"bottom": -5470.0
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2710,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2233,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -1040.0,
+				"top": -5818.3334960938,
+				"right": -520.0,
+				"bottom": -5471.6665039062
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2711,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2232,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -631.25,
+				"top": -5930.0,
+				"right": -143.75,
+				"bottom": -5605.0
+			},
+			"levels": [
+				{
+					"scale": 1,
+					"pixelWidth": 1002,
+					"pixelHeight": 668,
+					"columns": 1,
+					"rows": 1
+				},
+				{
+					"scale": 2,
+					"pixelWidth": 2004,
+					"pixelHeight": 1336,
+					"columns": 2,
+					"rows": 2
+				},
+				{
+					"scale": 4,
+					"pixelWidth": 4008,
+					"pixelHeight": 2672,
+					"columns": 4,
+					"rows": 3
+				},
+				{
+					"scale": 8,
+					"pixelWidth": 8016,
+					"pixelHeight": 5344,
+					"columns": 8,
+					"rows": 6
+				}
+			]
+		},
+		{
+			"uiMapID": 2713,
+			"worldMapID": 3051,
+			"name": "The Worldcore",
+			"artID": 2249,
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -631.25,
+				"top": -5930.0,
+				"right": -143.75,
+				"bottom": -5605.0
 			},
 			"levels": [
 				{
@@ -10074,6 +10461,32 @@
 			}
 		},
 		{
+			"uiMapID": 2587,
+			"worldMapID": 2985,
+			"areaID": 16839,
+			"name": "The Mantle Vault",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -3289.5830078125,
+				"top": 485.416015625,
+				"right": 1093.75,
+				"bottom": 3408.3330078125
+			}
+		},
+		{
+			"uiMapID": 2593,
+			"worldMapID": 3070,
+			"areaID": 16936,
+			"name": "Frachtorn",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -1022.9199829102,
+				"top": -1568.75,
+				"right": -510.41598510742,
+				"bottom": -1227.0799560547
+			}
+		},
+		{
 			"uiMapID": 2598,
 			"worldMapID": 3076,
 			"areaID": 16945,
@@ -10152,6 +10565,19 @@
 			}
 		},
 		{
+			"uiMapID": 2624,
+			"worldMapID": 2985,
+			"areaID": 16839,
+			"name": "The Mantle Vault",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -3289.5830078125,
+				"top": 485.416015625,
+				"right": 1093.75,
+				"bottom": 3408.3330078125
+			}
+		},
+		{
 			"uiMapID": 2633,
 			"worldMapID": 3077,
 			"areaID": 16981,
@@ -10178,6 +10604,32 @@
 			}
 		},
 		{
+			"uiMapID": 2662,
+			"worldMapID": 3078,
+			"areaID": 16983,
+			"name": "Scarlet Monastery",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -772.01000976563,
+				"top": 1000.6599731445,
+				"right": -428.98999023438,
+				"bottom": 1229.3399658203
+			}
+		},
+		{
+			"uiMapID": 2663,
+			"worldMapID": 3078,
+			"areaID": 16984,
+			"name": "Scarlet Monastery",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -900.5,
+				"top": 660.0,
+				"right": -300.5,
+				"bottom": 1060.0
+			}
+		},
+		{
 			"uiMapID": 2668,
 			"worldMapID": 0,
 			"areaID": 16860,
@@ -10188,6 +10640,58 @@
 				"top": -15368.799804688,
 				"right": 22666.69921875,
 				"bottom": 12372.900390625
+			}
+		},
+		{
+			"uiMapID": 2693,
+			"worldMapID": 3062,
+			"areaID": 17204,
+			"name": "Thraegar's Stand",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": 364.583984375,
+				"top": 1743.75,
+				"right": 1822.916015625,
+				"bottom": 2716.6669921875
+			}
+		},
+		{
+			"uiMapID": 2716,
+			"worldMapID": 3061,
+			"areaID": 16918,
+			"name": "Hyjal Summit",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": 1525.0,
+				"top": 4479.169921875,
+				"right": 4025.0,
+				"bottom": 6145.830078125
+			}
+		},
+		{
+			"uiMapID": 2717,
+			"worldMapID": 3059,
+			"areaID": 16927,
+			"name": "Theramore Isle",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": 3979.169921875,
+				"top": -4175.0,
+				"right": 5037.5,
+				"bottom": -3468.75
+			}
+		},
+		{
+			"uiMapID": 2718,
+			"worldMapID": 3059,
+			"areaID": 16938,
+			"name": "Ruins of Theramore",
+			"coordinateTransform": "flipY",
+			"bounds": {
+				"left": -820.83001708984,
+				"top": -4175.0,
+				"right": 237.5,
+				"bottom": -3468.75
 			}
 		}
 	]

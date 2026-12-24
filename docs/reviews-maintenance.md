@@ -333,13 +333,16 @@ For a new raid:
    terrain map IDs into the builder.
 2. Update the builder's pinned `SOURCE_BUILD` to a verified current Retail build.
 3. Add the raid floors to `DEFAULT_UI_MAP_IDS`.
-4. Install/update Pillow if needed and build one floor first:
+4. Install or update Pillow if needed. When changing builds, regenerate every
+   configured floor and the fallback index together. A partial build requires
+   a matching source build, tile size and manifest version.
 
    ```powershell
-   python .\scripts\build_replay_maps.py <uiMapID>
+   python .\scripts\build_replay_maps.py
    ```
 
-5. Inspect base and maximum-resolution tiles, then build all configured floors.
+5. Inspect base and maximum-resolution tiles. Run
+   `node --test scripts/reviewMaps.test.mjs` for the floor and portrait checks.
 6. Commit the generated WebP pyramid and updated manifest together.
 
 Validate pull start and late-fight positions, at least two distant points, facing
