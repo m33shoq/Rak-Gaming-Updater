@@ -61,6 +61,84 @@ generic result is incomplete or misleading.
 | Encounter art | Text-only header fallback. | Add one local Journal portrait for every encounter. |
 | Encounter alerts and special replay mechanics | None. | Add only when a mechanic has a useful, evidence-backed representation. |
 
+## 12.2 Eclipse PTR snapshot (2026-12-24)
+
+[Wago](https://wago.tools/api/builds) listed **12.2.0.71601** for the Eclipse PTR
+and **12.1.7.71586** for live Retail. All new DB2 and CASC data uses the PTR build.
+Recheck the [patch notes](https://us.forums.blizzard.com/en/wow/t/midnight-eclipse-ptr-development-notes/2437748),
+IDs and floors against live logs at launch. WCL lists The Worldcore under zones
+59/60 (Retail/PTR) and The Gearhold under 61/62. Early logs call Azhemoth
+"Azerite Elemental". Match by encounter ID.
+
+| Encounter | Retail / PTR ID | UiMap / art | Public PTR pull |
+| --- | --- | --- | --- |
+| Azhemoth | 3540 / 53540 | 2705 / 2238 | [Fight 28](https://www.warcraftlogs.com/reports/jJV1LPXzN3qxKQDv?fight=28) |
+| Keth'rezar, Oblivion's Grasp | 3541 / 53541 | 2706 / 2237 | [Fight 32](https://www.warcraftlogs.com/reports/jJV1LPXzN3qxKQDv?fight=32) |
+| Forgewatcher Eccutus | 3542 / 53542 | 2708 / 2235 | [Fight 39](https://www.warcraftlogs.com/reports/jJV1LPXzN3qxKQDv?fight=39) |
+| Vixilath | 3543 / 53543 | 2707 / 2236 | [Fight 4](https://www.warcraftlogs.com/reports/2tQDpHR7daVmGACy?fight=4) |
+| The Oracle | 3544 / 53544 | 2709 / 2234 | [Fight 5](https://www.warcraftlogs.com/reports/2tQDpHR7daVmGACy?fight=5) |
+| Gemellus Prime | 3545 / 53545 | 2709 / 2234 | [Fight 6](https://www.warcraftlogs.com/reports/2tQDpHR7daVmGACy?fight=6) |
+| Echo of Archaedas | 3546 / 53546 | 2710 / 2233 | [Fight 37](https://www.warcraftlogs.com/reports/fzNdRWjn7bpkaVJm?fight=37) |
+| Xal'atath | 3547 / 53547 | 2711 / 2232 | Journal only |
+| Noctinaxx | 3549 / 53549 | 2698 / 2225 | [Fight 41](https://www.warcraftlogs.com/reports/jWRw4xkp6mY9nV2h?fight=41) |
+
+- Rebuilt all 17 bundled floors and the fallback index. The eight older floors
+  kept identical tiles. Worldcore terrain 3051 uses the full area 17174 for
+  UiMap 2705. WMO group 82316 also appears on 2706. Gearhold uses terrain 3086.
+  Keep 2713 (art 2249) separate from 2711 despite identical bounds.
+  Worldcore floor 2706 shares its ID with Undermine terrain. When an ID
+  belongs to both namespaces, use the fight's declared floors to resolve it.
+- Checked 42 public pulls in attached and detached timeline components with
+  captured WCL data. The first seven Worldcore bosses cover Normal, Heroic and
+  Mythic. Noctinaxx covers Heroic only. No phase list was available for these
+  pulls. [Raid testing](https://us.forums.blizzard.com/en/wow/t/midnight-eclipse-raid-testing-schedule/2434846/1)
+  excluded Xal'atath. Verify her phases and floor changes once logs exist.
+- Some Vixilath and Gemellus points reported floor 2705 outside its bounds.
+  Relabel only when exactly one other floor in that fight fits on the same
+  terrain. [This Eccutus pull](https://www.warcraftlogs.com/reports/VMankGLNCT7yHgK8?fight=28)
+  exercises a real 2708 to 2707 transition.
+- Early PTR logs classified the first four bosses as ordinary NPCs. The server
+  corrects those encounter/NPC pairs for both casts and replay. For Shattering
+  Descent and Riftshred, retain timed casts 1311563 and 1318077 and suppress their
+  targetless duplicates. Boss cast cache version **11**, replay protocol **32**.
+- Checked `Spell.Name_lang` against [Lorrgs 76d7ef3e](https://github.com/gitarrg/lorrgs/tree/76d7ef3eb15a65918817f92050e53f4b8bcc0276/lorgs/data).
+  Cooldown cache version **25** includes 26 distinct trinket uses, grouped by
+  effect. Across 197 public PTR reports we identified 18 distinct trinket casts,
+  including [Rotcrusted Voodoo Doll](https://www.warcraftlogs.com/reports/c7gD9yYnQvMLxVXC?fight=11),
+  and two more trinkets via auras. These cover all eight on-use raid trinkets.
+  [Live arena logs](https://www.warcraftlogs.com/reports/kATRNF1jBYV4br9f?fight=1)
+  confirm the returning Gladiator's Emblem cast (345231). The Twilight version
+  uses the same ID. Five dungeon trinkets still need log confirmation for
+  their use spells from the item tables.
+  - Magnetite Mirror (91352), Fleshrender's Burning Arrow (1323750),
+    Homeland Raid Horn (382139).
+  - Overflowing Anima Cage (343385), Foreman's Shiny Bucket (1319137).
+- [Vial of Animated Blood](https://www.warcraftlogs.com/reports/791ZDMCcjvNfLg6t?fight=22)
+  uses self buff 268836. For [Prism of the Endless Cosmos](https://www.warcraftlogs.com/reports/791ZDMCcjvNfLg6t?fight=12),
+  one orb applied debuff 1327596 thirteen times. Show the first hit or, if
+  there is none, the player's Lingering Power buff (1327671). One filter
+  covers both. The timestamp is the first observed effect. The orb lasts
+  five seconds and the final buff arrived up to 5.066 seconds after the first
+  hit, so group effects for six seconds per player. No effect means no marker.
+- [Transcendent Silvermoon Health Potion](https://www.warcraftlogs.com/reports/zgtN9XbBRLWhjdpv?fight=25)
+  uses spell 1328021 for both ranks. The six Constructed potions reuse the cast
+  names for Recklessness, Liquid Luster, Light's Potential, Rampant Abandon,
+  Alluring Nostrum and Zealotry.
+- Preserve saved selections for form and talent variants via `CAST_ALIASES`.
+  Heroic Leap and Typhoon appeared as 52174 and 61391 in both PTR and live
+  samples. Shield Charge casts (385952) and occasional impacts (385954) share
+  the old filter. An impact can be the first event when a charge starts before
+  the pull. Keep it if there is no matching cast.
+- Lorrgs disables racials and externals after registration. Keep existing
+  settings and make the new racials and raid haste spells opt-in. Use self
+  buffs for Stoneform and Fireblood. Track raid haste by cast so only the
+  caster gets an icon. [This Nek'zali kill](https://www.warcraftlogs.com/reports/R3AT7ZxXMWC9v1yB?fight=2)
+  has Primal Rage from a pet (264667) and a different hunter (272678).
+  Preserve both and attribute the pet cast to its owner.
+- Compared ten live kills against the previous server code. Cooldown events
+  increased from 6,604 to 6,994 including opt-ins. Boss casts, actor lifecycles
+  and replay positions were unchanged.
+
 ## 12.1.5 data snapshot (2026-10-15)
 
 The pinned Retail build is **12.1.5.70391**, verified against the `wow` product in
@@ -228,13 +306,22 @@ major class, talent, spell, or consumable update.
 - Compare the current retail spell set with Lorrgs. Keep queryable abilities that
   Lorrgs hides, but put them in `REVIEW_COOLDOWN_DEFAULT_DISABLED_SPELL_IDS`.
 - Verify every spell ID and English spell-name comment against the current Wago Tools
-  `SpellName` table.
+  `Spell.Name_lang` column (`SpellName` on older builds).
 - Confirm the category, primary category, and default-enabled state. One spell may
   belong to multiple categories.
 - Determine whether WCL emits `cast`, `applybuff`, `applydebuff`, `removebuff`, or a
   combination. Aura tracking remains ID-based.
 - Keep item matching name-based in `REVIEW_COOLDOWN_ITEM_DEFINITIONS` when consumable
   IDs vary, and map the name to one canonical timeline spell ID.
+- For each season's raids, dungeon rotation and PvP sets, join trinkets
+  (`Item.InventoryType = 12`) through `ItemXItemEffect` to `ItemEffect`. Check
+  `TriggerType = 0` against actual casts. If no cast appears, check the spell's
+  triggered effects and compare their timestamps across targets. Use verified
+  event IDs to preserve targets and exclude same-name equip procs. Group by
+  effect under DPS CDs, Personals, Raid CDs or Utility.
+- To find examples cheaply, check `report.masterData.abilities { gameID }`
+  before fetching events. Check gear in `CombatantInfo` and inspect the actual
+  event types. The ability list alone cannot distinguish a use from a proc.
 - Check alternate interrupt IDs, pet command/owner attribution, and whether successful
   interrupts use a different event spell ID.
 - Add narrowly scoped normalization only for demonstrated behavior such as duplicate
