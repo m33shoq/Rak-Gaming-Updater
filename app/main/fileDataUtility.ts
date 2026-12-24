@@ -89,8 +89,9 @@ function receiptKey(wowPath: string, file: FileData) {
 export function recordInstall(wowPath: string, file: FileData, companions: CompanionTree) {
 	const receipts = store.get('installedPackages') || {};
 	const key = receiptKey(wowPath, file);
-	if (file.packageHash) receipts[key] = { packageHash: file.packageHash, companions };
-	else delete receipts[key];
+	if (file.packageHash && companions.length) receipts[key] = { packageHash: file.packageHash, companions };
+	else if (key in receipts) delete receipts[key];
+	else return;
 	store.set('installedPackages', receipts);
 }
 
@@ -98,10 +99,8 @@ export async function matchesInstallation(wowPath: string, localPath: string, fi
 	try {
 		if (!file.packageHash) return (await inspect(localPath, false)).hash === file.hash;
 		const receipt = store.get('installedPackages')?.[receiptKey(wowPath, file)];
-		if ((typeof receipt === 'string' ? receipt : receipt?.packageHash) !== file.packageHash) return false;
-		// Old receipts only stored a hash. Single-root ZIPs can still be verified,
-		// while a multi-root ZIP needs one reinstall to recover its companion paths.
-		const companions = typeof receipt === 'object' ? receipt.companions : [];
+		// A single-root install can prove its full fingerprint from disk alone.
+		const companions = receipt?.packageHash === file.packageHash ? receipt.companions : [];
 		const live = await inspectPackage(path.dirname(localPath), file.fileName, companions);
 		return live.hash === file.hash && live.packageHash === file.packageHash;
 	} catch (error) {

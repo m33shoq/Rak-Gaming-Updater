@@ -128,7 +128,7 @@ test('live checks detect renamed primary files and changes inside shared compani
 	assert.equal(await matches(), true);
 	assert.equal(await fs.readFile(path.join(target, 'Plugin/lib/user.lua'), 'utf8'), 'unrelated');
 	const key = Object.keys(host.installedPackages).find(key => host.installedPackages[key].packageHash === file.packageHash);
-	host.installedPackages[key] = file.packageHash;
+	delete host.installedPackages[key];
 	assert.equal(await matches(), false);
 });
 
@@ -157,9 +157,30 @@ test('a single Lua file is replaced only after ZIP integrity validation', async 
 	await fs.writeFile(zip, bytes);
 	await installArchive(wow, fileData, zip);
 	assert.equal(await read('Example.lua'), 'sample script');
-	const key = Object.keys(host.installedPackages).find(key => host.installedPackages[key].packageHash === fileData.packageHash);
-	host.installedPackages[key] = fileData.packageHash;
 	assert.equal(await matchesInstallation(wow, path.join(target, 'Example.lua'), fileData), true);
+});
+
+test('a single-root package matches files installed before receipts existed', async () => {
+	const { wow, target, zip, fileData } = await fixture();
+	const location = path.join(target, 'Addon');
+	await installArchive(wow, { ...fileData, packageHash: undefined }, zip);
+	const single = await packageInfo(await archive(wow, z => z.append('new', { name: 'Addon/main.lua' })));
+	assert.equal(await matchesInstallation(wow, location, single), true);
+	assert.equal(await matchesInstallation(wow, location, fileData), false);
+	await fs.rename(path.join(location, 'main.lua'), path.join(location, 'other.lua'));
+	assert.equal(await matchesInstallation(wow, location, single), false);
+});
+
+test('replacing a bundle with a single root clears only its companion record', async () => {
+	const { wow, target, zip, fileData } = await fixture();
+	const before = { ...host.installedPackages };
+	await installArchive(wow, fileData, zip);
+	assert.equal(Object.keys(host.installedPackages).length, Object.keys(before).length + 1);
+	const singleZip = await archive(wow, z => z.append('new', { name: 'Addon/main.lua' }));
+	const single = await packageInfo(singleZip);
+	await installArchive(wow, single, singleZip);
+	assert.deepEqual(host.installedPackages, before);
+	assert.equal(await matchesInstallation(wow, path.join(target, 'Addon'), single), true);
 });
 
 test('manual retry is available after transfer failure, never for an ineligible package', async () => {

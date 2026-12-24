@@ -123,7 +123,7 @@ const flows = [
     summary: 'Electron checks eligibility and reports each step to Vue. Downloads can overlap. Installs run one at a time. The WoW folder stays locked through cleanup.',
     steps: [
       ['Compare the installed copy', 'Verify names and bytes in the primary folder and recorded companion paths. Ignore unrelated shared files. Skip links and unset WoW paths.',
-       'Older installation', 'Hash-only records need one reinstall for multiple roots. Listings without a fingerprint use the primary CRC.'],
+       'No recorded companion paths', 'Check the primary entry directly. A multi-root package needs one install to record its companion paths. Listings without a fingerprint use the primary CRC.'],
       ['Decide what can install', 'Offer Install for a missing copy or Update for a mismatch. Only the latest version at each destination can start automatically. Ignore duplicate clicks and retired packages.',
        'Cannot check the files', 'Show the error and disable installation until a new check succeeds. A failed download can be retried manually.'],
       ['Lock the WoW folder', 'Count the job before resolving the saved path or Windows registry entry. Read the lock on tab open.',
@@ -138,7 +138,7 @@ const flows = [
        'The job became obsolete', 'A new job, deletion, reconnect list or pending quit can stop the install before the first move. Leave the live copy untouched.'],
       ['Replace the primary entry', 'Move the old files aside and merge companion folders. Normal quit and desktop updates now wait for completion or rollback.',
        'A local move fails', 'Undo moves in reverse. Keep recovery files and report their location if restoration fails. Do not retry via another download source.'],
-      ['Finish cleanup', 'After a successful install, save the fingerprint and companion paths. Remove temporary files. The last job unlocks the folder.',
+      ['Finish cleanup', 'Save the fingerprint and paths for companion files. A single-root install clears any previous record. Remove temporary files. The last job unlocks the folder.',
        'Another job remains', 'Keep the selector disabled during transfers, queued installs and rollback.'],
       ['Recheck the destination', 'Check all versions at this path. Respect a manual version choice. Repeat disk checks interrupted by moves or rollback.',
        'Retired after moves began', 'Finish the transaction. Check the replacement against the final files and apply it if needed with auto-update enabled.'],

@@ -6,7 +6,7 @@ export type CompanionTree = [string, CompanionTree | null][];
 export interface StoreSchema {
   authToken: string | null;
   updatePath: string | null;
-  installedPackages?: Record<string, string | { packageHash: string; companions: CompanionTree }>;
+  installedPackages?: Record<string, { packageHash: string; companions: CompanionTree }>;
   relativePath: string | null;
   autoUpdate: boolean;
   startWithWindows: boolean;
