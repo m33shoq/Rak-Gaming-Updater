@@ -5,6 +5,7 @@ releases/
 changelog.txt
 scripts/*
 !scripts/replay.test.mjs
+!scripts/reviewMaps.test.mjs
 !scripts/vashnikReplay.test.mjs
 !scripts/reviewFights.test.mjs
 !scripts/reviewFightData.test.mjs

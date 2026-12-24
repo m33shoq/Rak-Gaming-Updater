@@ -923,6 +923,15 @@ Then inspect the fight dropdown with real data and verify:
 | 3492 | Ula'tek | `https://wow.zamimg.com/images/wow/journal/ui-ej-boss-ulatek.png` |
 | 3497 | The Lost Explorers | `https://wow.zamimg.com/images/wow/journal/ui-ej-boss-tortollans.png` |
 | 3513 | Kith'ix | [Retail 12.1.5.70391 CASC FileDataID 8214195](https://wago.tools/api/casc/8214195?version=12.1.5.70391), resolved from `JournalEncounterCreature` row 6213 / Journal encounter 2896; converted from BLP to lossless WebP with Pillow, preserving 128 x 64 RGBA. |
+| 3540 | Azhemoth | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471843](https://wago.tools/api/casc/8471843?version=12.2.0.71601), `JournalEncounterCreature` 6247 / Journal encounter 2902. |
+| 3541 | Keth'rezar, Oblivion's Grasp | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471848](https://wago.tools/api/casc/8471848?version=12.2.0.71601), `JournalEncounterCreature` 6282 / Journal encounter 2903. |
+| 3542 | Forgewatcher Eccutus | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471846](https://wago.tools/api/casc/8471846?version=12.2.0.71601), `JournalEncounterCreature` 6271 / Journal encounter 2904. |
+| 3543 | Vixilath | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471853](https://wago.tools/api/casc/8471853?version=12.2.0.71601), `JournalEncounterCreature` 6256 / Journal encounter 2905. |
+| 3544 | The Oracle | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471850](https://wago.tools/api/casc/8471850?version=12.2.0.71601), `JournalEncounterCreature` 6250 / Journal encounter 2906. |
+| 3545 | Gemellus Prime | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471847](https://wago.tools/api/casc/8471847?version=12.2.0.71601), `JournalEncounterCreature` 6258 / Journal encounter 2907. |
+| 3546 | Echo of Archaedas | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471845](https://wago.tools/api/casc/8471845?version=12.2.0.71601), `JournalEncounterCreature` 6275 / Journal encounter 2908. |
+| 3547 | Xal'atath | [Eclipse PTR 12.2.0.71601 CASC FileDataID 6636193](https://wago.tools/api/casc/6636193?version=12.2.0.71601), `JournalEncounterCreature` 6242 / Journal encounter 2909. |
+| 3549 | Noctinaxx | [Eclipse PTR 12.2.0.71601 CASC FileDataID 8471851](https://wago.tools/api/casc/8471851?version=12.2.0.71601), `JournalEncounterCreature` 6220 / Journal encounter 2910. |
 
 ## Adding other curated Reviews data
 
