@@ -1401,6 +1401,7 @@ for (const [label, events] of Object.entries(signals)) {
 					break;
 				case 'retry':
 					view.error(150);
+					view.advance(250);
 					view.advance(1500);
 					await view.ready();
 					assert.deepEqual(calls.at(-1), ['load', first.id, playing, 675]);
@@ -1691,9 +1692,330 @@ test('a paused cue at zero still moves its thumbnail on a skip before startup', 
 	assert.deepEqual(view.calls.at(-1), ['load', late.id, false, 10]);
 });
 
+for (const code of [2, 100, 101, 150, 153]) {
+	test(`an outgoing YouTube error ${code} cannot freeze the next recording or consume its retry`, async t => {
+		const view = await delayedPlayer(t);
+		view.store.selectVideo(late);
+		await settle();
+		view.error(code);
+		view.changeState('paused', 755, first.id);
+		assert.equal(view.session.playing, true);
+		view.changeState('playing', 55, late.id);
+		view.tick(55.1);
+		view.advance(1500);
+		view.advance(10000);
+		assert.equal(view.playback.youtube.reloadRevision.value, 0);
+		assert.equal(view.playerPlaying.value, true);
+		view.tick(64);
+		assert.equal(view.session.fightSeconds, 159);
+		view.changeState('paused', 65);
+		assert.equal(view.session.fightSeconds, 160);
+		assert.equal(view.session.playing, false);
+		view.error(153);
+		view.advance(1500);
+		assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	});
+}
+
+for (const seconds of [0, 55]) {
+	test(`a playing frame frozen at the requested ${seconds}s cannot dismiss a switch error`, async t => {
+		const view = await delayedPlayer(t);
+		await view.store.openVideoFromDeepLink(late.id, seconds);
+		await settle();
+		assert.deepEqual(view.calls.at(-1), ['load', late.id, true, seconds]);
+		view.error(153);
+		view.changeState('playing', seconds, late.id);
+		view.tick(seconds);
+		view.advance(10000);
+		view.advance(1500);
+		assert.equal(view.playback.youtube.reloadRevision.value, 1);
+		await view.ready();
+		assert.deepEqual(view.calls.at(-1), ['load', late.id, true, seconds]);
+	});
+}
+
+test('a placeholder pause after a frozen landing keeps the requested retry time', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.error(153);
+	view.changeState('playing', 55, late.id);
+	view.changeState('paused', 0);
+	assert.equal(view.session.videoSeconds, 55);
+	view.advance(10000);
+	view.advance(1500);
+	await view.ready();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+});
+
+test('Play before the ID change restarts the clock and marker checks on the first matching tick', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.error(100);
+	view.changeState('playing', 755, first.id);
+	assert.equal(view.playerPlaying.value, false);
+	view.player.value._player.getVideoData = () => ({ video_id: late.id });
+	view.tick(55);
+	assert.equal(view.playerPlaying.value, true);
+	view.tick(59);
+	assert.equal(view.session.videoSeconds, 59);
+	view.error(153);
+	view.tick(60);
+	view.advance(250);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	assert.equal(view.session.fightSeconds, 155);
+});
+
+for (const code of [100, 153]) {
+	test(`a late error ${code} after the first frame does not stop an advancing recording`, async t => {
+		const view = await delayedPlayer(t);
+		view.store.selectVideo(late);
+		await settle();
+		view.changeState('playing', 55, late.id);
+		view.error(code);
+		view.tick(55);
+		view.tick(55.25);
+		assert.equal(view.session.videoSeconds, 55.25);
+		view.advance(250);
+		view.advance(1500);
+		view.tick(64);
+		assert.equal(view.session.fightSeconds, 159);
+		assert.equal(view.playback.youtube.reloadRevision.value, 0);
+		assert.equal(view.playerPlaying.value, true);
+		view.changeState('paused', 65);
+		assert.equal(view.session.fightSeconds, 160);
+		assert.equal(view.session.playing, false);
+	});
+}
+
+test('a reported playing state without advancing time still gets one embed retry', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('playing', 55, late.id);
+	view.error(153);
+	view.tick(55);
+	view.advance(250);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	await view.ready();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+});
+
+test('a delayed error cannot reset the clock to a failed iframe placeholder', async t => {
+	const view = await delayedPlayer(t);
+	view.error(100);
+	view.changeState('paused', 0);
+	view.advance(250);
+	assert.equal(view.session.videoSeconds, 755);
+	assert.equal(view.session.playing, false);
+});
+
+test('a seek, switch or unmount supersedes a playing iframe error check', async t => {
+	const view = await delayedPlayer(t);
+	view.error(153);
+	view.playback.seekToFightTimestamp(70);
+	await settle();
+	view.advance(250);
+	view.advance(1500);
+	view.tick(675);
+	assert.equal(view.session.fightSeconds, 70);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	view.tick(755);
+	view.error(153);
+	view.store.selectVideo(late);
+	await settle();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+	view.advance(250);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	view.changeState('playing', 55, late.id);
+	view.error(153);
+	view.leave();
+	view.advance(250);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+});
+
+test('a second paused seek during a switch still ignores errors from the outgoing recording', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.playback.youtube.setPlaying(false);
+	view.playback.seekToFightTimestamp(165);
+	await settle();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, false, 70]);
+	view.error(153);
+	view.changeState('cued', 0, late.id);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	assert.equal(view.session.videoSeconds, 70);
+	assert.equal(view.session.playing, false);
+	view.changeState('playing', 70, late.id);
+	view.tick(75);
+	assert.equal(view.session.fightSeconds, 170);
+});
+
+test('a playing seek after the ID changes still belongs to the unconfirmed switch', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('buffering', 0, late.id);
+	view.playback.seekToFightTimestamp(165);
+	await settle();
+	view.error(153);
+	view.changeState('playing', 70);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	view.tick(75);
+	assert.equal(view.session.fightSeconds, 170);
+});
+
+test('the new video ID can arrive before the previous error and first confirmed frame', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('unstarted', 0, late.id);
+	view.error(100);
+	view.changeState('paused', 0);
+	assert.equal(view.session.videoSeconds, 55);
+	view.changeState('playing', 55);
+	view.tick(58);
+	assert.equal(view.session.fightSeconds, 153);
+	assert.equal(view.playerPlaying.value, true);
+	view.error(100);
+	view.advance(250);
+	assert.equal(view.session.playing, false);
+	view.changeState('paused', 0);
+	assert.equal(view.session.videoSeconds, 58);
+	view.changeState('playing', 760, first.id);
+	assert.equal(view.session.playing, false);
+	view.changeState('playing', 59, late.id);
+	view.tick(60);
+	assert.equal(view.session.fightSeconds, 155);
+});
+
+test('a late start can recover after an ambiguous switch error timed out', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.error(100);
+	view.advance(10000);
+	assert.equal(view.session.playing, false);
+	view.changeState('playing', 55, late.id);
+	assert.equal(view.playerPlaying.value, true);
+	view.tick(58);
+	assert.equal(view.session.fightSeconds, 153);
+});
+
+test('if the requested recording never appears, the switch reports the unresolved error', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.error(100);
+	view.advance(10000);
+	assert.equal(view.session.playing, false);
+	assert.equal(view.session.videoSeconds, 55);
+	assert.equal(view.playerPlaying.value, false);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+});
+
+test('a destination that reports its ID but stalls on a placeholder still gets an embed retry', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	// An earlier error from the outgoing recording must not mask this one.
+	view.error(100);
+	view.changeState('unstarted', 0, late.id);
+	view.error(153);
+	view.changeState('paused', 0);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	await view.ready();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+});
+
+test('a playing placeholder that never advances cannot confirm a failed switch', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('playing', 0, late.id);
+	view.error(153);
+	view.advance(250);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	await view.ready();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+});
+
+test('a late switch error cannot override a moving video that landed outside seek tolerance', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.error(153);
+	view.changeState('playing', 56, late.id);
+	view.tick(60);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 0);
+	assert.equal(view.session.videoSeconds, 60);
+	view.tick(61);
+	assert.equal(view.session.fightSeconds, 156);
+});
+
+test('a switch that starts late without another Play event keeps its clock', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('playing', 0, late.id);
+	view.error(153);
+	view.advance(250);
+	view.setTime(55);
+	view.advance(10000);
+	view.tick(60);
+	assert.equal(view.session.fightSeconds, 155);
+});
+
+test('a switched iframe can briefly keep the previous playing time before starting earlier', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('playing', 755, late.id);
+	view.error(100);
+	view.changeState('playing', 55, late.id);
+	view.advance(250);
+	view.tick(56);
+	assert.equal(view.session.fightSeconds, 151);
+});
+
+test('a failed switch with an empty iframe ID still has one bounded embed retry', async t => {
+	const view = await delayedPlayer(t);
+	view.store.selectVideo(late);
+	await settle();
+	view.changeState('unstarted', 0, null);
+	view.error(153);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	await view.ready();
+	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 55]);
+	view.error(150);
+	view.advance(10000);
+	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
+	assert.equal(view.session.playing, false);
+});
+
 test('navigation during an embed retry only loads the final destination into the replacement', async t => {
 	const view = await delayedPlayer(t);
 	view.error(153);
+	view.advance(250);
 	await view.store.openVideoFromDeepLink(first.id, 665);
 	await settle();
 	view.playback.stepFight(5);
@@ -1709,6 +2031,7 @@ test('navigation during an embed retry only loads the final destination into the
 test('a different video can start immediately during an embed retry', async t => {
 	const view = await delayedPlayer(t);
 	view.error(150);
+	view.advance(250);
 	view.store.selectVideo(late);
 	await settle();
 	view.advance(1500);
@@ -1724,6 +2047,7 @@ test('a late pause from a failed iframe cannot overwrite the jump being retried'
 	view.playback.seekToFightTimestamp(82);
 	await settle();
 	view.error(153);
+	view.advance(250);
 	view.changeState('paused', 755);
 	view.advance(1500);
 	await view.ready();
@@ -1741,6 +2065,7 @@ test('a delayed recording error retries the current link once, keeping its exact
 	view.changeState('playing', 923.2, late.id);
 	assert.equal(view.session.videoSeconds, 923.2);
 	view.error(150);
+	view.advance(250);
 	view.advance(1500);
 	assert.equal(view.playback.youtube.reloadRevision.value, 1);
 	assert.equal(view.session.playing, false);
@@ -2145,7 +2470,9 @@ test('a retried pull load still corrects a two-second marker error', async t => 
 	view.playback.seekToPullTimestamp(4, 70);
 	await settle();
 	view.error(153);
+	view.advance(10000);
 	view.advance(1500);
+	assert.equal(view.playback.youtube.reloadRevision.value, 1);
 	await view.ready();
 	assert.deepEqual(view.calls.at(-1), ['load', late.id, true, 575]);
 	view.changeState('playing', 575, late.id);

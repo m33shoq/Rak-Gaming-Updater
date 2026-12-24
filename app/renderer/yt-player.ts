@@ -117,18 +117,6 @@ export default class YouTubePlayer extends EventEmitter {
 
 		this._interval = null;
 
-		// Setup listeners for 'timeupdate' events. The YouTube Player does not fire
-		// 'timeupdate' events, so they are simulated using a setInterval().
-		this._startInterval = this._startInterval.bind(this);
-		this._stopInterval = this._stopInterval.bind(this);
-
-		this.on('playing', this._startInterval);
-		this.on('unstarted', this._stopInterval);
-		this.on('cued', this._stopInterval);
-		this.on('ended', this._stopInterval);
-		this.on('paused', this._stopInterval);
-		this.on('buffering', this._stopInterval);
-
 		loadIframeApi().then(api => {
 			if (this.destroyed) return;
 			this._api = api;
@@ -151,7 +139,7 @@ export default class YouTubePlayer extends EventEmitter {
 		if (autoplay) {
 			this._player.loadVideoById(videoId, start);
 		} else {
-			this._stopInterval();
+			this.stopTimeUpdates();
 			this._player.cueVideoById(videoId, start);
 		}
 	}
@@ -167,6 +155,7 @@ export default class YouTubePlayer extends EventEmitter {
 	}
 
 	stop() {
+		this.stopTimeUpdates();
 		if (this._ready) this._player.stopVideo();
 		else this._queueCommand('stop');
 	}
@@ -272,14 +261,7 @@ export default class YouTubePlayer extends EventEmitter {
 		this._ready = false;
 		this._queue = null;
 
-		this._stopInterval();
-
-		this.removeListener('playing', this._startInterval);
-		this.removeListener('paused', this._stopInterval);
-		this.removeListener('buffering', this._stopInterval);
-		this.removeListener('unstarted', this._stopInterval);
-		this.removeListener('cued', this._stopInterval);
-		this.removeListener('ended', this._stopInterval);
+		this.stopTimeUpdates();
 
 		if (err) this.emit('error', err);
 	}
@@ -473,6 +455,9 @@ export default class YouTubePlayer extends EventEmitter {
 		if (!state) throw new Error('Unrecognized state change: ' + data);
 		// A thumbnail or buffering event cannot confirm a seek.
 		if (state === 'paused' || state === 'ended') this._onTimeupdate();
+		// Start only one playback clock. A stop, pause or stall suspends it.
+		if (state === 'playing') this._startInterval();
+		else this.stopTimeUpdates();
 		this.emit(state);
 		if (state === 'playing') this._onTimeupdate();
 	}
@@ -502,8 +487,7 @@ export default class YouTubePlayer extends EventEmitter {
 
 		const code = Number(data.data);
 
-		// The HTML5_ERROR error occurs when the YouTube player needs to switch from
-		// HTML5 to Flash to show an ad. Ignore it.
+		// Keep transient media errors under the iframe's own playback handling.
 		if (code === YOUTUBE_ERROR.HTML5_ERROR) return;
 
 		// The remaining error types occur when the YouTube player cannot play the
@@ -514,11 +498,9 @@ export default class YouTubePlayer extends EventEmitter {
 			|| code === YOUTUBE_ERROR.MISSING_CLIENT_IDENTITY
 			|| code === YOUTUBE_ERROR.NOT_FOUND || code === YOUTUBE_ERROR.INVALID_PARAM
 		) {
-			this._stopInterval();
-			// Late state changes from this load cannot describe the next retry.
-			const videoId = this.videoId;
-			this.videoId = null;
-			return this.emit('unplayable', { videoId, errorCode: code, data });
+			// An error doesn't identify the recording. Reviews confirms the
+			// failure before stopping the current video's clock.
+			return this.emit('unplayable', { videoId: this.videoId, errorCode: code });
 		}
 
 		// Unexpected error, does not match any known type
@@ -542,7 +524,7 @@ export default class YouTubePlayer extends EventEmitter {
 		this._interval = setInterval(() => this._onTimeupdate(), this._opts.timeupdateFrequency);
 	}
 
-	_stopInterval() {
+	stopTimeUpdates() {
 		clearInterval(this._interval);
 		this._interval = null;
 	}
