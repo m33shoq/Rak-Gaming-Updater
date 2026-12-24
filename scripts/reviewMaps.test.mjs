@@ -13,7 +13,7 @@ const vite = await createServer({
 	optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
-const { resolveReplayMapDefinition, projectReplayMapPosition } =
+const { resolveReplayActorFloors, resolveReplayMapDefinition, projectReplayMapPosition } =
 	await vite.ssrLoadModule('/replayMaps.ts');
 const { getReviewEncounterArt } = await vite.ssrLoadModule('/reviewEncounterArt.ts');
 
@@ -48,4 +48,30 @@ test('uses fight floors to distinguish an Eclipse UiMap ID from a matching older
 		assert.equal(resolveReplayMapDefinition(id, [id, olderFloor]).uiMapID, id);
 		assert.equal(resolveReplayMapDefinition(id, []).uiMapID, id);
 	}
+});
+
+test('repairs impossible entrance labels in Vixilath and Gemellus samples without changing cached data', () => {
+	for (const [room, x, y] of [[2707, -796.25, -5993.58], [2709, -891.71, -5652.92]]) {
+		const point = { x, y, timestamp: 1000, mapID: 2705 };
+		const valid = { ...point, timestamp: 2000, mapID: room };
+		const actors = [{ positions: [point, valid] }];
+		const [actor] = resolveReplayActorFloors(actors, [room, 2705, room]);
+		assert.deepEqual(actor.positions[0], { ...point, mapID: room });
+		assert.equal(actor.positions[1], valid);
+		assert.equal(actors[0].positions[0].mapID, 2705);
+	}
+});
+
+test('preserves real Eccutus transitions and never guesses a floor from ambiguous or unrelated art', () => {
+	const actor = { positions: [
+		{ mapID: 2708, x: -771.84, y: -6185.63 },
+		{ mapID: 2707, x: -768.51, y: -6162.49 },
+	] };
+	assert.equal(resolveReplayActorFloors([actor], [2708, 2707])[0], actor);
+	const misplaced = { positions: [{ mapID: 2705, x: -380, y: -5750 }] };
+	for (const floors of [[2705], [2705, 2711, 2713], [2705, 99999], [2711, 2698]]) {
+		assert.equal(resolveReplayActorFloors([misplaced], floors)[0], misplaced);
+	}
+	const otherTerrain = { positions: [{ mapID: 2698, x: -380, y: -5750 }] };
+	assert.equal(resolveReplayActorFloors([otherTerrain], [2698, 2711])[0], otherTerrain);
 });

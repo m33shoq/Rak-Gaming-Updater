@@ -1,4 +1,5 @@
 import replayMapManifest from './assets/replay-maps/uimap/manifest.json';
+import type { ReplayActor } from './replay';
 
 const replayMapAssetURLs = import.meta.glob<string>(
 	'./assets/replay-maps/uimap/**/*.webp',
@@ -123,8 +124,11 @@ interface ReplayMapManifest {
  * WCL positions are hundredths of a yard on the server and are normalized to
  * yards before reaching this module. A position event may identify the UiMap
  * floor directly or only its shared terrain Map ID. The fight's floor list
- * disambiguates IDs shared by both namespaces. For a terrain ID,
- * `resolveReplayMapDefinition` uses the fight's floors and observed positions.
+ * disambiguates IDs shared by both namespaces. A direct floor ID wins
+ * unless a point falls outside that floor and fits exactly one other bundled
+ * floor in the fight on the same terrain. `resolveReplayActorFloors` handles
+ * this once per replay. For a terrain ID, `resolveReplayMapDefinition` uses
+ * the fight's floors and observed positions.
  *
  * Adding or updating floors
  * -------------------------
@@ -340,6 +344,33 @@ function pointInMap(definition: ReplayMapDefinition, point: ReplayMapPoint): boo
 		&& point.x <= definition.bounds.right
 		&& point.y >= definition.bounds.top
 		&& point.y <= definition.bounds.bottom;
+}
+
+// WCL can briefly label positions in a boss room with the instance entrance
+// floor (e.g. Vixilath). Correct only impossible labels with one unambiguous
+// alternative on the same terrain. Run once before sampling and viewport bounds.
+export function resolveReplayActorFloors(
+	actors: readonly ReplayActor[],
+	uiMapIDs: readonly number[],
+): readonly ReplayActor[] {
+	if (uiMapIDs.length < 2) return actors;
+	const floors = [...new Set(uiMapIDs)].flatMap(id => BUNDLED_REPLAY_MAPS.get(id) ?? []);
+	if (floors.length < 2) return actors;
+
+	return actors.map(actor => {
+		let positions: ReplayActor['positions'] | undefined;
+		actor.positions.forEach((point, index) => {
+			const floor = floors.find(entry => entry.uiMapID === point.mapID);
+			if (!floor || pointInMap(floor, point)) return;
+			const matches = floors.filter(other =>
+				other.worldMapID === floor.worldMapID && pointInMap(other, point)
+			);
+			if (matches.length !== 1) return;
+			positions ??= actor.positions.slice();
+			positions[index] = { ...point, mapID: matches[0].uiMapID };
+		});
+		return positions ? { ...actor, positions } : actor;
+	});
 }
 
 function chooseByObservedPositions(

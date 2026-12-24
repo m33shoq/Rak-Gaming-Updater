@@ -14,7 +14,7 @@ import {
 	sampleReplayExtensionActorPosition,
 } from '@/renderer/replay/replayExtensions';
 import { useReviewsStore } from '@/renderer/store/ReviewsStore';
-import { projectReplayMapPosition, resolveReplayMapDefinition } from '@/replayMaps';
+import { projectReplayMapPosition, resolveReplayActorFloors, resolveReplayMapDefinition } from '@/replayMaps';
 import {
 	activeReplayCast,
 	isReplayActorActive,
@@ -47,7 +47,10 @@ const showMap = ref(true);
 const hiddenExtensionLayers = ref<Set<string>>(new Set());
 const visibleKinds = ref<Set<ReplayActorKind>>(new Set(['player', 'boss', 'add', 'mechanic']));
 const replayCanvas = ref<SVGSVGElement | null>(null);
-const replayActors = computed(() => replay.value ? getReplayExtensionActors(replay.value) : []);
+const replayActors = computed(() => replay.value
+	? resolveReplayActorFloors(getReplayExtensionActors(replay.value), replay.value.uiMapIDs)
+	: []
+);
 const extensionControls = computed(() => getReplayExtensionControls(replay.value?.encounterID || 0));
 const extensionLegend = computed(() => getReplayExtensionLegend(replay.value?.encounterID || 0));
 
