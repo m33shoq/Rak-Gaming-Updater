@@ -215,46 +215,16 @@ test('manual retry is available after transfer failure, never for an ineligible 
 	assert.equal(requests, 2);
 });
 
-test('auto-update is once per destination and respects an explicit manual version', async t => {
-	const { fileData, wow, zip } = await fixture();
-	const older = { ...fileData, timestamp: 1 };
-	const olderBytes = await fs.readFile(zip);
-	const newerZip = await archive(wow, z => z.append('latest', { name: 'Addon/main.lua' }));
-	const newer = { ...await packageInfo(newerZip), timestamp: 2, relativePath: './addons/' };
-	const other = { ...older, relativePath: 'Other' };
-	const sent = [];
-	host.wow = wow;
-	host.autoUpdate = true;
-	t.after(() => { delete host.autoUpdate; });
-	host.fetch = async url => {
-		const hash = new URL(url).pathname.split('/').pop();
-		sent.push(hash);
-		return new Response(hash === newer.hash ? await fs.readFile(newerZip) : olderBytes);
-	};
-	const updates = new AddonUpdateService(new FileManagementService(new EventEmitter()));
-	const install = t.mock.method(updates, 'install');
-	await updates.reconcile([newer, older, other]);
-	await Promise.all(install.mock.calls.map(call => call.result));
-	assert.deepEqual(sent.sort(), [newer.hash, other.hash].sort());
-	assert.deepEqual(updates.entries.map(row => row.state.status), ['uptodate', 'update', 'uptodate']);
-	await updates.install(older);
-	assert.deepEqual(updates.entries.map(row => row.state.status), ['update', 'uptodate', 'uptodate']);
-	await updates.reconcile([newer, older, other]);
-	assert.equal(install.mock.callCount(), 3);
-	assert.equal(sent.at(-1), older.hash);
-});
-
-test('enabling auto-update rechecks only pending latest packages, even without a new catalog', async t => {
+test('enabling auto-update rechecks only pending packages, even without a new catalog', async t => {
 	const { wow, fileData, zip, read } = await fixture();
 	const current = { ...fileData, relativePath: 'Current' };
-	const older = { ...fileData, hash: 'other', timestamp: 0 };
 	await installArchive(wow, current, zip);
 	host.wow = wow;
 	host.fetch = async () => new Response(await fs.readFile(zip));
 	const installer = new FileManagementService(new EventEmitter());
 	const updates = new AddonUpdateService(installer);
 	const install = t.mock.method(updates, 'install');
-	await updates.reconcile([fileData, older, current]);
+	await updates.reconcile([fileData, current]);
 	assert.equal(install.mock.callCount(), 0);
 	host.autoUpdate = true;
 	t.after(() => { delete host.autoUpdate; });
@@ -264,9 +234,9 @@ test('enabling auto-update rechecks only pending latest packages, even without a
 	assert.equal(install.mock.callCount(), 1);
 	await install.mock.calls[0].result;
 	assert.equal(await read('Addon/main.lua'), 'new');
-	assert.equal(scan.mock.callCount(), 3); // One pending version, then verify both at that path.
+	assert.equal(scan.mock.callCount(), 2); // Check the pending package, then verify the install.
 	await updates.resumeAutomaticUpdates('reconnected');
-	assert.equal(scan.mock.callCount(), 3);
+	assert.equal(scan.mock.callCount(), 2);
 });
 
 test('reconnect recovers an interrupted automatic transfer once, only while enabled', async t => {
@@ -410,18 +380,18 @@ test('a manual refresh checks idle files without starting a second transfer or l
 	assert.equal(updates.entries[0].state.status, 'uptodate');
 });
 
-test('removing an active version releases the remaining version at that destination', async () => {
+test('replacing a package during a download leaves the replacement ready to install', async () => {
 	const { wow, fileData, zip, read } = await fixture();
 	host.wow = wow;
 	const response = Promise.withResolvers();
 	const started = Promise.withResolvers();
 	host.fetch = () => { started.resolve(); return response.promise; };
-	const older = { ...fileData, hash: 'older', timestamp: 0 };
+	const replacement = { ...fileData, hash: 'replacement', timestamp: 1 };
 	const updates = new AddonUpdateService(new FileManagementService(new EventEmitter()));
-	await updates.reconcile([fileData, older]);
+	await updates.reconcile([fileData]);
 	const active = updates.install(fileData);
 	await started.promise;
-	await updates.reconcile([older]);
+	await updates.reconcile([replacement]);
 	const state = updates.entries[0].state;
 	response.resolve(new Response(await fs.readFile(zip)));
 	await active;
@@ -675,7 +645,7 @@ test('socket replacements supersede older rows, including rollback and late dele
 	const sibling = { ...fileData, fileName: 'Sibling' };
 	const replacement = { ...fileData, fileName: 'ADDON', relativePath: './addons/', timestamp: 1, hash: 'other' };
 	const catalog = new AddonCatalog(() => {});
-	host.fetch = async () => Response.json({ files: [fileData, fileData, sibling] });
+	host.fetch = async () => Response.json({ files: [fileData, sibling] });
 	await catalog.refresh();
 	assert.deepEqual(catalog.files, [fileData, sibling]);
 	catalog.publish(replacement);

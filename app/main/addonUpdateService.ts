@@ -1,6 +1,6 @@
 import log from 'electron-log/main';
 import { IPC_EVENTS, type AddonEntry, type AddonInstallState } from '../events';
-import { getInstallTarget, isSameFile } from '../fileDataIdentity';
+import { isSameFile } from '../fileDataIdentity';
 import { checkInstalledAddon } from './addonInstallation';
 import { DownloadInterruptedError, type FileManagementService } from './fileManagement';
 import mainWindowWrapper from './MainWindowWrapper';
@@ -30,7 +30,7 @@ export class AddonUpdateService {
 		if (!store.get('autoUpdate')) return;
 		return this.rescan(this.rows.filter(row => {
 			const pending = row.state.status === 'install' || row.state.status === 'update';
-			return (this.interrupted.has(row.state) || (reason === 'enabled' && pending)) && this.isLatest(row);
+			return this.interrupted.has(row.state) || (reason === 'enabled' && pending);
 		}));
 	}
 
@@ -44,23 +44,17 @@ export class AddonUpdateService {
 			}
 			return { file, state: { status: 'checking', canInstall: false } };
 		});
-		const retiredTargets = new Set<string>();
 		for (const entry of previous) {
-			if (this.rows.includes(entry)) continue;
-			this.installer.retireFile(entry.file);
-			retiredTargets.add(getInstallTarget(entry.file));
+			if (!this.rows.includes(entry)) this.installer.retireFile(entry.file);
 		}
 		const contents = mainWindowWrapper.webContents;
 		if (contents && !contents.isDestroyed()) contents.send(IPC_EVENTS.UPDATER_CATALOG_CHANGED, this.rows);
 
-		// A retired job may have been blocking another version at the same destination.
-		return this.rescan(this.rows.filter(row =>
-			rescan || !previous.includes(row) || retiredTargets.has(getInstallTarget(row.file))));
+		return this.rescan(rescan ? this.rows : this.rows.filter(row => !previous.includes(row)));
 	}
 
 	rescan(entries = this.rows) {
-		const busy = new Set(this.rows.filter(inProgress).map(row => getInstallTarget(row.file)));
-		return this.check(entries.filter(row => !busy.has(getInstallTarget(row.file))), true);
+		return this.check(entries.filter(row => !inProgress(row)), true);
 	}
 
 	private update(row: AddonEntry, state: AddonInstallState) {
@@ -69,17 +63,6 @@ export class AddonUpdateService {
 		if (previous.status === 'checking' && state.status === 'checking') return;
 		const contents = mainWindowWrapper.webContents;
 		if (contents && !contents.isDestroyed()) contents.send(IPC_EVENTS.UPDATER_INSTALL_CHANGED, row.file, state);
-	}
-
-	private forTarget(file: FileData) {
-		const target = getInstallTarget(file);
-		return this.rows.filter(row => getInstallTarget(row.file) === target);
-	}
-
-	// Older catalogs can list several versions for one destination. The last
-	// entry wins ties, matching the selection in previous updater releases.
-	private isLatest(row: AddonEntry) {
-		return this.forTarget(row.file).reduce((a, b) => b.file.timestamp >= a.file.timestamp ? b : a) === row;
 	}
 
 	private async check(pending: AddonEntry[], autoUpdate: boolean) {
@@ -100,7 +83,7 @@ export class AddonUpdateService {
 					continue;
 				}
 				this.update(row, { status, canInstall: true });
-				if (autoUpdate && store.get('autoUpdate') && this.isLatest(row)) void this.install(row.file, 'automatic');
+				if (autoUpdate && store.get('autoUpdate')) void this.install(row.file, 'automatic');
 			} catch (error) {
 				if (current()) this.fail(row, error, false);
 			}
@@ -119,9 +102,6 @@ export class AddonUpdateService {
 		const row = this.rows.find(entry => isSameFile(entry.file, file));
 		if (!row?.state.canInstall) return;
 		const connection = this.connection;
-		for (const other of this.forTarget(row.file)) {
-			if (other !== row) this.update(other, { status: 'checking', canInstall: false });
-		}
 		this.update(row, { status: 'downloading', percent: null, canInstall: false });
 		try {
 			await this.installer.downloadAndInstall(row.file, progress => {
@@ -133,12 +113,11 @@ export class AddonUpdateService {
 			if (origin === 'automatic' && error instanceof DownloadInterruptedError) {
 				this.interrupted.add(row.state);
 				// Reconnect can finish while the old transfer is cleaning up.
-				if (connection !== this.connection && store.get('autoUpdate')) return this.rescan(this.forTarget(row.file));
+				if (connection !== this.connection && store.get('autoUpdate')) return this.rescan([row]);
 			}
-			return this.check(this.forTarget(row.file).filter(other => other !== row), false);
+			return;
 		}
-		// A replacement already scheduled its own check behind the live moves.
-		// Never undo an explicit version choice by auto-updating after a successful install.
-		if (this.rows.includes(row)) await this.check(this.forTarget(row.file), false);
+		// Verify the result without starting another download. A replacement has its own check.
+		if (this.rows.includes(row)) await this.check([row], false);
 	}
 }

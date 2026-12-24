@@ -73,8 +73,7 @@ export class AddonCatalog {
 			if (this.current !== before) return this.refresh();
 			const checkAll = this.rescanRequested;
 			this.rescanRequested = false;
-			this.replace(files.filter((file, index) =>
-				files.findIndex(entry => isSameFile(entry, file)) === index), checkAll);
+			this.replace(files, checkAll);
 		}).catch(error => {
 			if (this.latestList === request) this.rescanRequested = false;
 			throw error;
