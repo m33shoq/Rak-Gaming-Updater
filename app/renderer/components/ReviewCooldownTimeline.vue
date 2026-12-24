@@ -107,7 +107,6 @@ const REINCARNATION_CAST_SPELL_ID = 21169;
 const GROUP_FILTER_STORE_KEY = 'reviewCooldownTimelineGroupFilters';
 const SPELL_FILTER_STORE_KEY = 'reviewCooldownTimelineSpellFilters';
 const SPELL_FILTER_POLICY_VERSION = 1;
-const LEGACY_SPELL_FILTER_STORE_KEY = 'reviewCooldownTimelineExcludedSpells';
 const EXPANDED_HEIGHT_STORE_KEY = 'reviewCooldownTimelineExpandedHeight';
 const CUSTOM_SCROLLBAR_HIDE_DELAY_MS = 900;
 const MIN_EXPANDED_HEIGHT_PX = 160;
@@ -1086,16 +1085,7 @@ onMounted(async () => {
 		const storedPreferences = parseStoredSpellPreferences(
 			await store.get(SPELL_FILTER_STORE_KEY),
 		);
-		if (storedPreferences) {
-			applySpellPreferences(storedPreferences);
-			return;
-		}
-
-		// Preserve legacy exclusions directly. The visible pull or comparison
-		// may be empty or contain only a fraction of the player's spells.
-		disabledSpellIDs.value = parseStoredSpellIDs(await store.get(LEGACY_SPELL_FILTER_STORE_KEY));
-		if (disabledSpellIDs.value.length) spellFilterMode.value = 'default-custom';
-		persistSpellPreferences();
+		if (storedPreferences) applySpellPreferences(storedPreferences);
 	} catch (error) {
 		log.error('Failed to load review cooldown spell filters', error);
 	} finally {

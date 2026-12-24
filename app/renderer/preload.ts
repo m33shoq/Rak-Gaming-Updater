@@ -126,7 +126,6 @@ const ALLOWED_STORE_KEYS = new Set([
 	'reviewBossCastVisibilityOverrides',
 	'reviewCooldownComparisonPlayerSelections',
 	'reviewCooldownComparisonPreferences',
-	'reviewCooldownTimelineExcludedSpells',
 	'reviewCooldownTimelineExpandedHeight',
 	'reviewCooldownTimelineGroupFilters',
 	'reviewCooldownTimelineSpellFilters',

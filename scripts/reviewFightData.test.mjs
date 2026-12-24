@@ -591,18 +591,30 @@ test('the compact count respects the pull boundaries, opt-ins and external coold
 	assert.equal(timeline.visibleCooldownCount.value, 0);
 });
 
-test('opening on comparison never converts legacy spell exclusions into an empty allowlist', async t => {
-	const settings = { reviewCooldownTimelineExcludedSpells: [2] };
+test('opening comparison without saved filters uses catalog defaults without writing settings', async t => {
+	const settings = {};
 	const events = [cast(1, 'movement', 21), cast(2, 'raid_cd', 22), cast(3, 'raid_cd', 22, false)];
 	const timeline = await mountTimeline(t, {
 		groups, events, fightEvents: [], phases: [], fightStartTime: 2000, fightDuration: 1100, viewMode: 'comparison',
 	}, settings);
-	assert.equal(timeline.visibleCooldownCount.value, 1);
-	assert.deepEqual(settings.reviewCooldownTimelineSpellFilters.disabledSpellIDs, [2]);
-	timeline.comparisonSpellEvents.value = events;
-	assert.equal(timeline.visibleSpellCount.value, 1);
-	timeline.toggleSpell(2);
 	assert.equal(timeline.visibleCooldownCount.value, 2);
+	timeline.comparisonSpellEvents.value = events;
+	assert.equal(timeline.visibleSpellCount.value, 2);
+	assert.equal(settings.reviewCooldownTimelineSpellFilters, undefined);
+	timeline.toggleSpell(2);
+	assert.deepEqual(settings.reviewCooldownTimelineSpellFilters.disabledSpellIDs, [2]);
+});
+
+test('the shipped unversioned all setting follows catalog defaults until an explicit Show all', async t => {
+	const settings = { reviewCooldownTimelineSpellFilters: { mode: 'all', enabledSpellIDs: [] } };
+	const events = [cast(1, 'movement', 21), cast(2, 'raid_cd', 22, false)];
+	const timeline = await mountTimeline(t, {
+		groups, events, fightEvents: [], phases: [], fightStartTime: 2000, fightDuration: 1100, viewMode: 'fight',
+	}, settings);
+	assert.equal(timeline.visibleCooldownCount.value, 1);
+	timeline.showAllSpells();
+	assert.equal(timeline.visibleCooldownCount.value, 2);
+	assert.equal(settings.reviewCooldownTimelineSpellFilters.policyVersion, 1);
 });
 
 test('the main timeline keeps group and spell changes made while detached without writing them back', async t => {
