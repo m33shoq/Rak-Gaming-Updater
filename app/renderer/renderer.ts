@@ -37,7 +37,8 @@ const i18n = createI18n({
 
 app.use(i18n);
 app.use(createPinia());
-app.mount('#app')
+app.mount('#app');
+if (!isTimelineWindow) ipc.send(IPC_EVENTS.APP_RENDERER_READY);
 
 log.info(isTimelineWindow ? 'Timeline renderer process initialized' : 'Renderer process initialized');
 console.log('Renderer process initialized');

@@ -36,7 +36,7 @@ store.delete('youtubeVideoInfo'); // reset
 // store.set('authToken', null); // reset
 
 import { SERVER_URL, SERVER_LOGIN_ENDPOINT } from '@/main/serverEndpoints';
-import { IPC_EVENTS, SOCKET_EVENTS } from '@/events';
+import { IPC_EVENTS, SOCKET_EVENTS, type ServerStatus } from '@/events';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +83,8 @@ function persistWindowSettingsDebounced(win: BrowserWindow, delayMs = 250) {
 }
 
 const socket = Socket(SERVER_URL, { autoConnect: false });
+let currentServerStatus: ServerStatus | null = null;
+let connectedClients: unknown[] = [];
 let isWclSocketReady = false;
 let isWclAuthorized = Boolean(store.get('WCL_REFRESH_TOKEN'));
 const wclRequestTransport = new WclRequestTransport(
@@ -736,10 +738,20 @@ async function createWindow() {
 		log.debug('AUTH TOKEN:', store.get('authToken') ? 'SET' : 'NOT SET');
 	});
 
-	mainWindow?.webContents.once('did-finish-load', () => {
-		log.info('Renderer finished loading; deep links can now be dispatched');
+	// The document can finish loading while Vue still awaits its imports and locale.
+	mainWindow.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+		if (isMainFrame && !isSameDocument) isMainWindowReadyForDeepLinks = false;
+	});
+	mainWindow.webContents.ipc.on(IPC_EVENTS.APP_RENDERER_READY, ({ sender }) => {
 		isMainWindowReadyForDeepLinks = true;
-		mainWindow?.webContents.send(IPC_EVENTS.OBS_STATUS_UPDATED, obsService.getStatus());
+		sender.send(IPC_EVENTS.OBS_STATUS_UPDATED, obsService.getStatus());
+		// Reloading the renderer keeps the socket alive. Restore its session
+		// without reconnecting or repeating connection-side work like backups.
+		if (socket.connected) {
+			sender.send(IPC_EVENTS.SOCKET_CONNECTED_CALLBACK);
+			if (currentServerStatus) sender.send(IPC_EVENTS.SOCKET_SERVER_STATUS_CALLBACK, currentServerStatus);
+			sender.send(IPC_EVENTS.STATUS_CONNECTED_CLIENTS_CALLBACK, connectedClients);
+		}
 		flushQueuedDeepLinks();
 	});
 
@@ -1359,10 +1371,6 @@ socket.on(SOCKET_EVENTS.SOCKET_CONNECTED, () => {
 	}
 });
 
-socket.on(SOCKET_EVENTS.SOCKET_DISCONNECTED, () => {
-	isWclSocketReady = false;
-});
-
 socket.on(SOCKET_EVENTS.SERVER_STATUS, (serverStatus: unknown) => {
 	const serverRevision = typeof serverStatus === 'object'
 		&& serverStatus !== null
@@ -1375,9 +1383,10 @@ socket.on(SOCKET_EVENTS.SERVER_STATUS, (serverStatus: unknown) => {
 		return;
 	}
 
+	currentServerStatus = { serverRevision };
 	BrowserWindow.getAllWindows().forEach(window => {
 		if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-			window.webContents.send(IPC_EVENTS.SOCKET_SERVER_STATUS_CALLBACK, { serverRevision });
+			window.webContents.send(IPC_EVENTS.SOCKET_SERVER_STATUS_CALLBACK, currentServerStatus);
 		}
 	});
 });
@@ -1393,6 +1402,9 @@ socket.on('connect_error', async (error: Error) => {
 });
 
 socket.on(SOCKET_EVENTS.SOCKET_DISCONNECTED, (reason, details) => {
+	isWclSocketReady = false;
+	currentServerStatus = null;
+	connectedClients = [];
 	log.info('Disconnected from server', reason, details);
 	mainWindow?.webContents.send(IPC_EVENTS.SOCKET_DISCONNECTED_CALLBACK, details || reason);
 });
@@ -1422,7 +1434,7 @@ socket.on(SOCKET_EVENTS.NEW_RELEASE, (data) => {
 });
 
 socket.on(SOCKET_EVENTS.STATUS_CONNECTED_CLIENTS, (data) => {
-	// log.debug('Connected clients:', data);
+	connectedClients = data;
 	mainWindow?.webContents.send(IPC_EVENTS.STATUS_CONNECTED_CLIENTS_CALLBACK, data);
 });
 

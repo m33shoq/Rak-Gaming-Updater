@@ -773,6 +773,11 @@ Manually verify at minimum:
 - replay actors, facing, casts, background, zoom, controls, paused seeking, and any
   encounter extension;
 - attached, detached, minimized, reattached, and application-quit behavior;
+- open a valid review link with the app closed, first with a saved session and
+  then with manual sign-in within 15 seconds. Verify the linked recording starts
+  at the requested time. Repeat during a main-window reload. A newer link wins,
+  and a lost recording-list reply must show an error within 10 seconds of the
+  request. Reconnecting must leave the current selection alone when still valid.
 - YouTube selection, stream/report matching, manual offset, automatic sync marker,
   queued seeks, frame stepping, hotkeys, fullscreen, and open-at-time links; and
 - light/dark theme, narrow window, scrollbars, dropdown stacking, loading/error/empty
