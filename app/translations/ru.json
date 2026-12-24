@@ -66,7 +66,7 @@
 	"reviews.authorization_unknown_error": "Неизвестная ошибка",
 	"reviews.loading_recordings": "Загрузка записей…",
 	"reviews.player_load_failed": "Не удалось загрузить плеер YouTube. Нажмите, чтобы повторить.",
-	"reviews.recordings_load_failed": "Не удалось загрузить список записей.",
+	"reviews.recordings_load_failed": "Не удалось загрузить список записей. Нажмите, чтобы повторить.",
 	"reviews.no_pull_recording": "Нет записи этого момента пула.",
 	"reviews.sync_unavailable": "Момент вне записи, синхронизация недоступна",
 	"reviews.manual_alignment_offset": "Ручное смещение синхронизации WCL ({offset})",

@@ -107,6 +107,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		getReportVideoCount,
 		openCustomReport,
 		openVideoFromDeepLink,
+		refreshVideoCatalog,
 		requestFightSeek,
 		requestSelectionPlayback,
 		selectFight,
@@ -172,6 +173,7 @@ export const useReviewsStore = defineStore('Reviews', () => {
 		pinReportForSession,
 
 		selectVideo,
+		refreshVideoCatalog,
 		cancelPendingPlayback,
 		requestFightSeek,
 		requestSelectionPlayback,

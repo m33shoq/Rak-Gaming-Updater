@@ -1638,16 +1638,15 @@ socket.on(SOCKET_EVENTS.YOUTUBE_VIDEO_INFO_UPDATED, () => {
 	mainWindow?.webContents.send(IPC_EVENTS.YOUTUBE_VIDEO_INFO_UPDATED);
 });
 
-ipcMain.handle(IPC_EVENTS.YOUTUBE_VIDEO_INFO_GET, async (event) => {
-	return await new Promise((resolve) => {
-		socket.emit(SOCKET_EVENTS.YOUTUBE_VIDEO_INFO_GET, null, (response: { youtubeVideoInfo: any; }) => {
-			if (response.youtubeVideoInfo) {
-				resolve(response.youtubeVideoInfo);
-			} else {
-				resolve(null);
-			}
-		});
-	});
+ipcMain.handle(IPC_EVENTS.YOUTUBE_VIDEO_INFO_GET, async () => {
+	if (!socket.connected) return null;
+	try {
+		const response = await socket.timeout(10_000).emitWithAck(SOCKET_EVENTS.YOUTUBE_VIDEO_INFO_GET, null);
+		return response?.youtubeVideoInfo ?? null;
+	} catch (error) {
+		log.warn('Could not load the recording list', error);
+		return null;
+	}
 });
 
 ipcMain.handle(IPC_EVENTS.YOUTUBE_VIDEO_INFO_ADD, async (event, URL) => {

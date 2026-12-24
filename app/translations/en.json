@@ -144,7 +144,7 @@
 	"reviews.authorization_unknown_error": "Unknown error",
 	"reviews.loading_recordings": "Loading recordings…",
 	"reviews.player_load_failed": "Could not load the YouTube player. Click to retry.",
-	"reviews.recordings_load_failed": "Could not load the recording list.",
+	"reviews.recordings_load_failed": "Could not load the recording list. Click to retry.",
 	"reviews.no_pull_recording": "No recording covers this moment in the pull.",
 	"reviews.sync_unavailable": "Outside stream time, sync unavailable",
 	"reviews.manual_alignment_offset": "Manual WCL alignment offset ({offset})",

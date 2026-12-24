@@ -141,7 +141,16 @@ const {
 							></div>
 						</div>
 						<button
-							v-if="loadFailed && (hasRecording || !reviewsStore.selectedFightID)"
+							v-if="!hasRecording && reviewsStore.videoCatalogStatus === 'error'"
+							type="button"
+							class="h-full w-full cursor-pointer px-4 text-sm font-medium text-slate-700 hover:underline"
+							@click="reviewsStore.refreshVideoCatalog"
+							@dblclick.stop
+						>
+							{{ $t('reviews.recordings_load_failed') }}
+						</button>
+						<button
+							v-else-if="loadFailed && (hasRecording || !reviewsStore.selectedFightID)"
 							type="button"
 							class="h-full w-full cursor-pointer px-4 text-sm font-medium text-slate-700 hover:underline"
 							@click="youtube.reload"
@@ -150,12 +159,11 @@ const {
 							{{ $t('reviews.player_load_failed') }}
 						</button>
 						<div
-							v-else-if="reviewsStore.selectedFightID && !hasRecording"
+							v-else-if="!hasRecording && (reviewsStore.selectedFightID || reviewsStore.videoCatalogStatus === 'loading')"
 							class="flex h-full items-center justify-center px-4 text-center text-sm font-medium text-slate-700"
 							role="status"
 						>
 							{{ reviewsStore.videoCatalogStatus === 'loading' ? $t('reviews.loading_recordings')
-								: reviewsStore.videoCatalogStatus === 'error' ? $t('reviews.recordings_load_failed')
 								: $t('reviews.no_pull_recording') }}
 						</div>
 						<ReviewPlayerOverlay

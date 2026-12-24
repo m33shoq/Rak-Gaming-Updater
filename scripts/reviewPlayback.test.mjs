@@ -130,7 +130,7 @@ async function setup(t, videoInfo = videos, { delayed = false, detached = false,
 
 	const pinia = createPinia();
 	const store = useReviewsStore(pinia);
-	store.youtubeVideoInfo = videoInfo;
+	if (videoInfo) store.youtubeVideoInfo = videoInfo;
 	const session = store.playback;
 	const hasRecording = computed(() => Boolean(session.videoID));
 	const iframe = ref(null);
@@ -224,7 +224,9 @@ async function setup(t, videoInfo = videos, { delayed = false, detached = false,
 	}
 	const detachedAction = action => listeners.get(IPC_EVENTS.TIMELINE_WINDOW_ACTION)({}, action);
 	const refreshCatalog = () => listeners.get(IPC_EVENTS.YOUTUBE_VIDEO_INFO_UPDATED)({});
+	const reconnect = () => listeners.get(IPC_EVENTS.SOCKET_CONNECTED_CALLBACK)({});
 	return {
+		reconnect,
 		store, pinia, session, calls, timers, intervals, advance, setTime, tick, changeRate, hasRecording, changeState, detachedAction, refreshCatalog,
 		get playback() { return playback; }, get hotkeys() { return hotkeys; }, get timeline() { return timeline; },
 		player: playback.youtube.player, playerLoaded: playback.youtube.isLoaded, playerPlaying: playback.youtube.isPlaying,
@@ -741,6 +743,49 @@ test('a failed catalog lookup leaves the pending link and catalog intact', async
 	playback.requestSelectedVideoPlayback();
 	await settle();
 	assert.deepEqual(calls, [['load', late.id, true, 35]]);
+});
+
+test('a failed initial recording list can be retried without selecting a pull', async t => {
+	const { store, calls } = await setup(t, null, { delayed: true });
+	assert.equal(store.videoCatalogStatus, 'error');
+	const retry = Promise.withResolvers();
+	t.mock.method(ipc, 'invoke', () => retry.promise);
+	const refresh = store.refreshVideoCatalog();
+	assert.equal(store.videoCatalogStatus, 'loading');
+	retry.resolve(videos);
+	await refresh;
+	assert.equal(store.videoCatalogStatus, 'ready');
+	assert.deepEqual(store.youtubeVideoInfo, videos);
+	assert.deepEqual(calls, []);
+});
+
+test('reconnecting recovers a missed list even if the disconnected request finishes last', async t => {
+	const { store, reconnect, calls } = await setup(t, null, { delayed: true });
+	const lost = Promise.withResolvers();
+	t.mock.method(ipc, 'invoke', async () => videos).mock.mockImplementationOnce(() => lost.promise);
+	const original = store.refreshVideoCatalog();
+	await reconnect();
+	lost.resolve(null);
+	await original;
+	assert.equal(store.videoCatalogStatus, 'ready');
+	assert.deepEqual(store.youtubeVideoInfo, videos);
+	assert.deepEqual(calls, []);
+});
+
+test('an interrupted review link fails visibly and a reconnect never starts the failed link', async t => {
+	const { store, reconnect, calls } = await setup(t);
+	const invoke = t.mock.method(ipc, 'invoke', async () => null);
+	const result = await store.openVideoFromDeepLink(late.id, 30);
+	assert.equal(result.success, false);
+	assert.match(result.error, /video list/);
+	await reconnect();
+	assert.equal(store.videoCatalogStatus, 'ready');
+	assert.deepEqual(store.youtubeVideoInfo, videos);
+	invoke.mock.restore();
+	await reconnect();
+	await settle();
+	assert.equal(store.playback.videoID, first.id);
+	assert.deepEqual(calls, []);
 });
 
 test('overlapping catalog updates apply only the newest reply without starting playback', async t => {

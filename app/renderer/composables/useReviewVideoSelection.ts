@@ -27,7 +27,7 @@ type ReviewVideoSelectionOptions = {
 };
 
 export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
-	const { youtubeVideoInfo, videoCatalogStatus, fetchYoutubeVideoInfo } = useYoutubeVideoInfo();
+	const { youtubeVideoInfo, videoCatalogStatus, fetchYoutubeVideoInfo, refreshVideoCatalog } = useYoutubeVideoInfo();
 	const { playback } = options;
 	// Both kinds of links need an async lookup. A later navigation wins
 	// even if an earlier request is the last one to finish.
@@ -254,6 +254,7 @@ export function useReviewVideoSelection(options: ReviewVideoSelectionOptions) {
 		getReportVideoCount,
 		openCustomReport,
 		openVideoFromDeepLink,
+		refreshVideoCatalog,
 		requestFightSeek,
 		requestSelectionPlayback,
 		selectFight,

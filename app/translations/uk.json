@@ -66,7 +66,7 @@
 	"reviews.authorization_unknown_error": "Невідома помилка",
 	"reviews.loading_recordings": "Завантаження записів…",
 	"reviews.player_load_failed": "Не вдалося завантажити програвач YouTube. Натисніть, щоб повторити спробу.",
-	"reviews.recordings_load_failed": "Не вдалося завантажити список записів.",
+	"reviews.recordings_load_failed": "Не вдалося завантажити список записів. Натисніть, щоб повторити.",
 	"reviews.no_pull_recording": "Немає запису цього моменту пулу.",
 	"reviews.sync_unavailable": "Момент поза записом, синхронізація недоступна",
 	"reviews.manual_alignment_offset": "Ручне зміщення синхронізації WCL ({offset})",

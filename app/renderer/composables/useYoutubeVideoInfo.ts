@@ -39,16 +39,18 @@ export function useYoutubeVideoInfo() {
 		};
 	}
 
-	async function refresh(): Promise<void> {
+	async function refreshVideoCatalog(): Promise<void> {
 		const id = ++refreshID;
+		if (videoCatalogStatus.value === 'error') videoCatalogStatus.value = 'loading';
 		const snapshot = await fetchYoutubeVideoInfo();
 		if (id !== refreshID) return;
 		if (snapshot) snapshot.apply();
 		else if (videoCatalogStatus.value === 'loading') videoCatalogStatus.value = 'error';
 	}
 
-	useIpcOn(IPC_EVENTS.YOUTUBE_VIDEO_INFO_UPDATED, refresh);
-	void refresh();
+	useIpcOn(IPC_EVENTS.SOCKET_CONNECTED_CALLBACK, refreshVideoCatalog);
+	useIpcOn(IPC_EVENTS.YOUTUBE_VIDEO_INFO_UPDATED, refreshVideoCatalog);
+	void refreshVideoCatalog();
 
-	return { youtubeVideoInfo, videoCatalogStatus, fetchYoutubeVideoInfo };
+	return { youtubeVideoInfo, videoCatalogStatus, fetchYoutubeVideoInfo, refreshVideoCatalog };
 }
