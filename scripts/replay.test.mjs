@@ -70,12 +70,13 @@ test('players remain identifiable as dead between active intervals', () => {
 			{ start: 0, end: 3000 },
 			{ start: 5000, end: 10_000 },
 		],
+		deathWindows: [{ start: 3000, end: 5000 }],
 	};
-	assert.equal(replay.isReplayPlayerDead(actor, 2999, 10_000), false);
-	assert.equal(replay.isReplayPlayerDead(actor, 3000, 10_000), true);
-	assert.equal(replay.isReplayPlayerDead(actor, 4999, 10_000), true);
-	assert.equal(replay.isReplayPlayerDead(actor, 5000, 10_000), false);
-	assert.equal(replay.isReplayPlayerDead(actor, 10_000, 10_000), false);
+	assert.equal(replay.isReplayPlayerDead(actor, 2999), false);
+	assert.equal(replay.isReplayPlayerDead(actor, 3000), true);
+	assert.equal(replay.isReplayPlayerDead(actor, 4999), true);
+	assert.equal(replay.isReplayPlayerDead(actor, 5000), false);
+	assert.equal(replay.isReplayPlayerDead(actor, 10_000), false);
 });
 
 test('explicit player death windows retain the corpse through fight end', () => {
@@ -84,10 +85,10 @@ test('explicit player death windows retain the corpse through fight end', () => 
 		active: [{ start: 0, end: 3000 }],
 		deathWindows: [{ start: 3000 }],
 	};
-	assert.equal(replay.isReplayPlayerDead(actor, 2999, 10_000), false);
-	assert.equal(replay.isReplayPlayerDead(actor, 3000, 10_000), true);
-	assert.equal(replay.isReplayPlayerDead(actor, 9999, 10_000), true);
-	assert.equal(replay.isReplayPlayerDead(actor, 10_000, 10_000), true);
+	assert.equal(replay.isReplayPlayerDead(actor, 2999), false);
+	assert.equal(replay.isReplayPlayerDead(actor, 3000), true);
+	assert.equal(replay.isReplayPlayerDead(actor, 9999), true);
+	assert.equal(replay.isReplayPlayerDead(actor, 10_000), true);
 });
 
 test('pending resurrection is exposed only until acceptance', () => {

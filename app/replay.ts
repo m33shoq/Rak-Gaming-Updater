@@ -36,7 +36,7 @@ export interface ReplayActor {
 	/** Milliseconds to retain the last observed position; null keeps it until the actor becomes inactive. */
 	positionRetentionMs?: number | null;
 	active: Array<{ start: number; end: number }>;
-	/** Explicit player death windows. Older replay payloads may omit these. */
+	/** Only players carry death windows. */
 	deathWindows?: Array<{ start: number; end?: number }>;
 	/** Resurrection offers remain open until post-offer player activity confirms acceptance. */
 	resurrectionWindows?: ReplayResurrectionWindow[];
@@ -107,30 +107,11 @@ export function isReplayActorActive(actor: ReplayActor, timestamp: number): bool
 }
 
 /** Players remain visible between an observed death and their next active interval. */
-export function isReplayPlayerDead(
-	actor: ReplayActor,
-	timestamp: number,
-	fightDuration: number,
-): boolean {
+export function isReplayPlayerDead(actor: ReplayActor, timestamp: number): boolean {
 	if (actor.kind !== 'player' || isReplayActorActive(actor, timestamp)) return false;
-	if (actor.deathWindows) {
-		return actor.deathWindows.some(window => (
-			window.start <= timestamp && (window.end == null || timestamp < window.end)
-		));
-	}
-
-	// Compatibility fallback for payloads created before death windows were explicit.
-	let latestWindow: ReplayActor['active'][number] | undefined;
-	for (let index = actor.active.length - 1; index >= 0; index--) {
-		if (actor.active[index].start > timestamp) continue;
-		latestWindow = actor.active[index];
-		break;
-	}
-	return Boolean(
-		latestWindow
-		&& latestWindow.end < fightDuration
-		&& timestamp >= latestWindow.end,
-	);
+	return actor.deathWindows?.some(window => (
+		window.start <= timestamp && (window.end == null || timestamp < window.end)
+	)) ?? false;
 }
 
 export function pendingReplayPlayerResurrection(

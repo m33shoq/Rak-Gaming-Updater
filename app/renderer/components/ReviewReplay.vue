@@ -117,7 +117,7 @@ function maxPositionAge(actor: ReplayActor): number {
 const rawSampledActors = computed(() => replayActors.value.flatMap(actor => {
 	if (!visibleKinds.value.has(actor.kind)) return [];
 	const active = isReplayActorActive(actor, timestamp.value);
-	const dead = isReplayPlayerDead(actor, timestamp.value, replay.value?.duration || 0);
+	const dead = isReplayPlayerDead(actor, timestamp.value);
 	const resurrection = pendingReplayPlayerResurrection(actor, timestamp.value);
 	if (!active && !dead && !resurrection) return [];
 
