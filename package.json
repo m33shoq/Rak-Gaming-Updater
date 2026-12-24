@@ -82,6 +82,9 @@
 			],
 			"category": "Game",
 			"icon": "./app/assets/taskbaricon.png"
+		},
+		"appImage": {
+			"artifactName": "Rak-Gaming-Updater-${version}.${ext}"
 		}
 	},
 	"dependencies": {
